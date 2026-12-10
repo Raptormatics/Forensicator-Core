@@ -38,7 +38,11 @@ export const investigationMetadataSchema = z
 
     network: z
       .object({
-        local_ip: z.array(z.string()).optional(),
+        // PowerShell writes a host's only address as a plain string, not a one-element array.
+        local_ip: z
+          .union([z.string(), z.array(z.string())])
+          .transform((v) => (Array.isArray(v) ? v : [v]))
+          .optional(),
         hostname: z.string().optional(),
         domain: z.string().optional()
       })

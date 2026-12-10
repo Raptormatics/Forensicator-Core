@@ -71,7 +71,7 @@ export function parseInvestigationZip(buffer: Buffer): ParsedInvestigationZip {
     const sourceCategory = extractSourceCategory(path);
 
     try {
-      const json = JSON.parse(entry.getData().toString("utf8")) as unknown;
+      const json = parseEntryJson(entry) as unknown;
       const raw  = findingSchema.parse(json);
       const data = normalizeParsedFinding(raw, sourceCategory);
       findings.push({ path, sourceCategory, data });
@@ -120,7 +120,7 @@ function readMetadata(entries: AdmZip.IZipEntry[]): JsonObject {
   }
 
   try {
-    return uploadMetadataSchema.parse(JSON.parse(entry.getData().toString("utf8")));
+    return uploadMetadataSchema.parse(parseEntryJson(entry));
   } catch (error) {
     throw new UploadValidationError("metadata.json failed validation.", [
       {
@@ -145,7 +145,7 @@ function readInvestigationMetadata(entries: AdmZip.IZipEntry[]): InvestigationMe
   }
 
   try {
-    const raw = JSON.parse(entry.getData().toString("utf8")) as unknown;
+    const raw = parseEntryJson(entry) as unknown;
     const parsed = investigationMetadataSchema.safeParse(raw);
     return parsed.success ? parsed.data : {};
   } catch {
@@ -231,4 +231,14 @@ function extractSourceCategory(normalizedPath: string): string | undefined {
 
 function normalizeZipPath(path: string) {
   return path.replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+/**
+ * An archive entry's JSON. Windows PowerShell 5.1's `Out-File -Encoding utf8` (and
+ * `Set-Content -Encoding UTF8`) starts files with a UTF-8 byte-order mark, which JSON.parse
+ * rejects; the collector writes every finding and metadata.json that way when it runs under
+ * PowerShell 5.1, the default on Windows.
+ */
+function parseEntryJson(entry: { getData(): Buffer }): unknown {
+  return JSON.parse(entry.getData().toString("utf8").replace(/^\uFEFF/, ""));
 }
