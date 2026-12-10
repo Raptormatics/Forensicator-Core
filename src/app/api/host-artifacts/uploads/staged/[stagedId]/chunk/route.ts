@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import { prisma } from "@/lib/db/prisma";
-import { requireAuth } from "@/lib/auth/api-guard";
+import { ownsStagedFile, requireUploadAuth } from "@/lib/auth/upload-token";
 import { getWinArtifactsChunkSize } from "@/lib/settings/system";
 import { withSessionLock, getOrRebuildHash } from "@/lib/shared/chunked-upload-state";
 
@@ -25,7 +25,7 @@ type Params = { params: Promise<{ stagedId: string }> };
 export async function PUT(req: NextRequest, props: Params) {
   const params = await props.params;
   try {
-    const actor = await requireAuth(req);
+    const auth = await requireUploadAuth(req);
     const { stagedId } = params;
 
     const offsetParam = req.nextUrl.searchParams.get("offset");
@@ -50,7 +50,7 @@ export async function PUT(req: NextRequest, props: Params) {
     }
 
     const staged = await prisma.windowsArtifactStagedFile.findUnique({ where: { id: stagedId } });
-    if (!staged || staged.uploadedById !== actor.id) {
+    if (!staged || !ownsStagedFile(auth, staged)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
     if (staged.status !== "uploading") {

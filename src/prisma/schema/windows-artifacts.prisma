@@ -191,6 +191,10 @@ model WindowsArtifactStagedFile {
   uploadedById String @map("uploaded_by_id") @db.Uuid
   uploadedBy   User   @relation(fields: [uploadedById], references: [id])
 
+  // The collection upload token that started it, if any: only that token may add chunks to
+  // it or consume it (see src/lib/auth/upload-token.ts).
+  uploadTokenId String? @map("upload_token_id") @db.Uuid
+
   // createdAt + 24h, enforced lazily (chunk/complete against an expired
   // row is rejected) and by winartifacts-staged-cleanup-worker.ts's sweep —
   // same two-layer enforcement as RamUploadSession.

@@ -11,6 +11,7 @@ import { classifyForUpload } from "@/lib/windows-artifacts/collector-layout";
 import { parseCollectionManifest, verifyAgainstManifest, type ParsedCollectionManifest } from "@/lib/windows-artifacts/collection-manifest";
 import { notArchived } from "@/lib/cases/archive";
 import { canAccessOrg } from "@/lib/auth/org-access";
+import { ownsStagedFile, requireUploadAuth, assertTokenCase, bindTokenHost, recordTokenUse } from "@/lib/auth/upload-token";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -102,7 +103,9 @@ export async function GET(req: NextRequest) {
 // one bad hive in the bundle doesn't block the rest.
 export async function POST(req: NextRequest) {
   try {
-    const actor = await requireAuth(req);
+    // A collection upload token (fut_...) may upload only into its own case, for its own host.
+    const auth = await requireUploadAuth(req);
+    const actor = auth.actor;
     const formData = await req.formData();
 
     const hostname = String(formData.get("hostname") ?? "").trim() || null;
@@ -121,6 +124,8 @@ export async function POST(req: NextRequest) {
     if (kase.status === "closed") {
       return NextResponse.json({ error: "case_closed", message: "This case is closed and cannot accept new uploads. Reopen it first." }, { status: 403 });
     }
+    assertTokenCase(auth, kase.id);
+    await bindTokenHost(auth, hostname);
 
     type PendingFile = {
       role: WinArtifactFileRole; profileName: string | null; relativePath?: string | null;
@@ -159,7 +164,7 @@ export async function POST(req: NextRequest) {
     const cfStagedPaths = formData.getAll("cfStagedPath").map((v) => String(v));
     for (let i = 0; i < cfStagedIds.length; i++) {
       const staged = await prisma.windowsArtifactStagedFile.findUnique({ where: { id: cfStagedIds[i] } });
-      if (!staged || staged.uploadedById !== actor.id || staged.status !== "staged") {
+      if (!staged || !ownsStagedFile(auth, staged) || staged.status !== "staged") {
         return NextResponse.json(
           { error: "invalid_staged_file", message: `The staged upload for "${cfStagedPaths[i] ?? cfStagedIds[i]}" was not found or has already been used/expired. Re-select the folder and try again.` },
           { status: 400 }
@@ -209,7 +214,7 @@ export async function POST(req: NextRequest) {
 
       if (stagedId) {
         const staged = await prisma.windowsArtifactStagedFile.findUnique({ where: { id: stagedId } });
-        if (!staged || staged.uploadedById !== actor.id || staged.status !== "staged") {
+        if (!staged || !ownsStagedFile(auth, staged) || staged.status !== "staged") {
           return NextResponse.json(
             { error: "invalid_staged_file", message: `The staged upload for "${field}" was not found or has already been used/expired. Re-select the file and try again.` },
             { status: 400 }
@@ -421,6 +426,8 @@ export async function POST(req: NextRequest) {
       const job = await queue.add("process-winartifact-file", { winArtifactFileId: createdFiles[i].id });
       createdFiles[i] = await prisma.windowsArtifactFile.update({ where: { id: createdFiles[i].id }, data: { jobId: job.id ?? null } });
     }
+
+    await recordTokenUse(auth, req, "host_artifacts", { uploadId: upload.id, hostname, files: createdFiles.length });
 
     return NextResponse.json({
       // fileSize is BigInt — not JSON-serializable as-is.

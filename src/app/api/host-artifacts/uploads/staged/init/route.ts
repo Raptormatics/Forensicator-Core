@@ -16,9 +16,9 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { prisma } from "@/lib/db/prisma";
-import { requireAuth } from "@/lib/auth/api-guard";
 import { getWinArtifactsDir, getWinArtifactsChunkSize, getWinArtifactsMaxUploadBytes } from "@/lib/settings/system";
 import { registerNewHash } from "@/lib/shared/chunked-upload-state";
+import { requireUploadAuth } from "@/lib/auth/upload-token";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +27,9 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 export async function POST(req: NextRequest) {
   try {
-    const actor = await requireAuth(req);
+    // Also open to collection upload tokens; the staged file is then theirs alone.
+    const auth = await requireUploadAuth(req);
+    const actor = auth.actor;
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object") {
       return NextResponse.json({ error: "invalid_body", message: "Expected a JSON body." }, { status: 400 });
@@ -91,6 +93,7 @@ export async function POST(req: NextRequest) {
         totalBytes,
         storagePath,
         uploadedById: actor.id,
+        uploadTokenId: auth.token?.id ?? null,
         expiresAt: new Date(Date.now() + SESSION_TTL_MS),
       },
     });

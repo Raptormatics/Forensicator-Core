@@ -9,6 +9,7 @@ import { ReportGenerator } from "@/components/reports/report-generator";
 import { AssigneePanel } from "@/components/shared/assignee-panel";
 import { CaseThreatIntelSection } from "@/components/cases/case-threat-intel-section";
 import { CaseKnownHashesSection } from "@/components/cases/case-known-hashes-section";
+import { CaseUploadTokensSection } from "@/components/cases/case-upload-tokens-section";
 import { CaseClosureDialog, dispositionLabel } from "@/components/cases/case-closure-dialog";
 import { ArchiveButton, ArchivedPill } from "@/components/cases/archive-button";
 import { CaseEnterprisePanel } from "@/components/enterprise-slots/case-panel";
@@ -825,6 +826,11 @@ export default function CaseDetailPage() {
           {/* Known-Good Hashes */}
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <CaseKnownHashesSection caseId={c.id} readOnly={isClosed} />
+          </section>
+
+          {/* Collector upload tokens */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <CaseUploadTokensSection caseId={c.id} readOnly={isClosed} />
           </section>
         </div>
 

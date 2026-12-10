@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import { randomUUID, createHash } from "crypto";
 import { prisma } from "@/lib/db/prisma";
-import { getActorOrThrow, AuthError } from "@/lib/auth/api-guard";
+import { AuthError } from "@/lib/auth/api-guard";
 import { normalizeSeverity } from "@/lib/severity";
 import { uploadMetadataSchema } from "@/lib/schemas/upload";
 import { buildFindingSearchText, extractHostname, extractRiskScore } from "@/lib/upload/finding-index";
@@ -20,6 +20,7 @@ import { extractAndUpsertIocs, type NewIocRecord } from "@/lib/intelligence/inve
 import { autoEnrichNewIocs } from "@/lib/intelligence/auto-enrich";
 import { notifyCriticalFindings } from "@/lib/notifications/critical-finding-alert";
 import { canAccessOrg } from "@/lib/auth/org-access";
+import { assertTokenCase, bindTokenHost, recordTokenUse, requireUploadAuth } from "@/lib/auth/upload-token";
 
 // dispatchSiemExport lives in the Enterprise overlay (@/lib/siem), not in
 // Forensicator Core — loaded via dynamic import below so this route works
@@ -60,8 +61,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validate case (mandatory — every upload must belong to a case).
-    const caller = await getUploadActor(request);
+    // Validate case (mandatory — every upload must belong to a case). A collection upload
+    // token (fut_...) may upload only into its own case, for its own host.
+    const auth = await requireUploadAuth(request);
+    const caller = auth.actor;
     const caseId = stringFormValue(formData.get("caseId"));
     if (!caseId) {
       return NextResponse.json(
@@ -83,6 +86,7 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     }
+    assertTokenCase(auth, kase.id);
 
     const buffer = Buffer.from(await upload.arrayBuffer());
     // Hash the raw archive bytes as uploaded — before any parsing/extraction —
@@ -125,7 +129,8 @@ export async function POST(request: NextRequest) {
       deriveInvestigationTitle({ ...metadata, hostname }, firstFinding);
 
     const description = stringFormValue(formData.get("description"));
-    const actor = await getUploadActor(request);
+    const actor = caller;
+    await bindTokenHost(auth, hostname);
     const bySeverity = severityCounts(parsed.findings.map((finding) => finding.data));
     const byCategory = categoryCounts(parsed.findings.map((finding) => finding.data));
 
@@ -329,6 +334,8 @@ export async function POST(request: NextRequest) {
         .catch((e) => console.warn("[upload] SIEM dispatch skipped:", e instanceof Error ? e.message : e));
     }
 
+    await recordTokenUse(auth, request, "investigation", { investigationId: investigation.id, hostname, archiveSha256 });
+
     return NextResponse.json(
       {
         investigation: {
@@ -371,7 +378,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "invalid_json", message: error.message }, { status: 400 });
     }
 
-    // Auth failures from getUploadActor
+    // Auth failures (requireUploadAuth, and an upload token used outside its case or host)
     if (error instanceof AuthError) {
       return error.toResponse();
     }
@@ -396,10 +403,6 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   }
-}
-
-async function getUploadActor(request: NextRequest) {
-  return getActorOrThrow(request);
 }
 
 function parseFormMetadata(value: FormDataEntryValue | null) {

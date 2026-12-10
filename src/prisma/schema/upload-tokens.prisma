@@ -1,0 +1,33 @@
+/// A collection upload token: lets a collector (Live Forensicator -UPLOAD CORE) add
+/// investigations and Host Artifacts uploads to ONE case, and do nothing else: it is not
+/// accepted by any other route (see src/lib/auth/upload-token.ts). Made for hosts that may be
+/// compromised, where whatever the collector holds may be stolen: a stolen token can only add
+/// data to its case, until it expires or is revoked.
+///
+/// Case, organization and user ids are plain columns, not relations, so Case/User (in
+/// shared-models.prisma, which the Enterprise overlay replaces) stay untouched.
+model CollectionUploadToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  label          String
+  /// SHA-256 (hex) of the token. The token is 256 random bits, so a fast hash is enough.
+  tokenHash      String    @unique @map("token_hash")
+  /// "fut_" and the next 6 characters, to tell tokens apart in the list.
+  tokenPrefix    String    @map("token_prefix")
+  caseId         String    @map("case_id") @db.Uuid
+  organizationId String?   @map("organization_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  expiresAt      DateTime  @map("expires_at")
+  /// When set, the first upload binds the token to its hostname; uploads for any other host
+  /// are refused.
+  singleHost     Boolean   @default(true) @map("single_host")
+  boundHostname  String?   @map("bound_hostname")
+  revokedAt      DateTime? @map("revoked_at")
+  revokedById    String?   @map("revoked_by_id") @db.Uuid
+  lastUsedAt     DateTime? @map("last_used_at")
+  lastUsedIp     String?   @map("last_used_ip")
+  useCount       Int       @default(0) @map("use_count")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([caseId])
+  @@map("collection_upload_tokens")
+}

@@ -10,7 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import { prisma } from "@/lib/db/prisma";
-import { requireAuth } from "@/lib/auth/api-guard";
+import { ownsStagedFile, requireUploadAuth } from "@/lib/auth/upload-token";
 import { withSessionLock, deleteSessionState } from "@/lib/shared/chunked-upload-state";
 
 export const runtime = "nodejs";
@@ -21,12 +21,12 @@ type Params = { params: Promise<{ stagedId: string }> };
 export async function POST(req: NextRequest, props: Params) {
   const params = await props.params;
   try {
-    const actor = await requireAuth(req);
+    const auth = await requireUploadAuth(req);
     const { stagedId } = params;
 
     const result = await withSessionLock(stagedId, async () => {
       const staged = await prisma.windowsArtifactStagedFile.findUnique({ where: { id: stagedId } });
-      if (!staged || staged.uploadedById !== actor.id) {
+      if (!staged || !ownsStagedFile(auth, staged)) {
         return { error: "not_found" as const };
       }
       if (staged.status !== "uploading") {
