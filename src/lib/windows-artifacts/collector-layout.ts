@@ -27,6 +27,13 @@
  *   WMI\PermanentSubscriptions.json, WMI\Repository\...
  *   ApplicationArtifacts\<target>\<profile|System>\...
  *   CollectionManifest\artifact-collection-manifest.json
+ * and, from collector v4.5.0:
+ *   ScheduledTasks\{Tasks\...,Legacy\*.job}, PCA\*.txt, SetupAPI\setupapi*.log
+ *   UAL\*.mdb, Browsers\<profile>\<browser>\<browser profile>\<db>[-wal|-shm]
+ *   Browsers\<profile>\WebCache\WebCacheV01.dat, RDPCache\<profile>\*
+ *   Thumbcache\<profile>\{thumbcache,iconcache}_*.db, PowerShellTranscripts\...
+ *   OpenSSH\{Server,Users\<profile>}\..., Network\{etc,Firewall}\...
+ *   WLAN\<interface>\*.xml, SCCM\Logs\*, WSL\{<profile>\<distro>,Custom\<name>}\..., WSL\wsl-distributions.csv
  *
  * plus the collector's other artifacts\<folder> outputs next to
  * WindowsArtifacts: LOG4J\*.txt, GroupPolicy\GPOReport.html and the RAM\
@@ -87,6 +94,8 @@ export const SUPPORTED_COLLECTOR_ROLES: ReadonlySet<WinArtifactFileRole> = new S
   "quarantine_entry", "quarantine_resource", "bits_queue", "timeline_db",
   "search_sqlite", "bits_ese", "wmi_subscriptions", "wbem_repository", "defender_detection_history",
   "defender_support_log", "app_artifact", "logfile", "recycle_payload", "memory_file", "collector_extra",
+  "scheduled_task", "pca_log", "setupapi_log", "ual_db", "browser_db", "webcache_db", "rdp_cache", "thumbcache_db",
+  "ps_transcript", "openssh_file", "hosts_file", "firewall_log", "wlan_profile", "sccm_log", "wsl_file",
   "linux_accounts", "linux_sudoers", "linux_login_records", "linux_shell_history", "linux_authorized_keys",
   "linux_known_hosts", "linux_cron", "linux_systemd_unit", "linux_config_file", "linux_command_output",
   "linux_processes", "linux_recovered_exe", "linux_bodyfile",
@@ -300,6 +309,70 @@ export function classifyCollectorPath(relPath: string): CollectorClassification 
         ? { kind: "manifest" }
         : { kind: "ignored", reason: "manifest CSV/summary (the JSON manifest is used)" };
 
+    default:
+      return classifyV45Path(parts, lower, relPath);
+  }
+}
+
+// Browser SQLite databases whose -wal/-shm ride along on their row (log1/log2).
+const BROWSER_DBS = new Set(["history", "shortcuts", "top sites", "web data", "cookies", "places.sqlite", "cookies.sqlite", "formhistory.sqlite"]);
+
+/** WindowsArtifacts folders added in collector v4.5.0. `parts` starts below WindowsArtifacts. */
+function classifyV45Path(parts: string[], lower: string[], relPath: string): CollectorClassification {
+  const name = parts[parts.length - 1] ?? "";
+  const lname = name.toLowerCase();
+  const top = lower[0];
+  const artifact = (role: WinArtifactFileRole, profileName: string | null = null, groupKey = relPath): CollectorClassification =>
+    ({ kind: "artifact", role, groupKey, profileName, provenance: "live" });
+  const profile = parts.length > 2 ? parts[1] : null;
+
+  switch (top) {
+    case "scheduledtasks":
+      if (lower[1] === "tasks" && parts.length >= 3) return artifact("scheduled_task");
+      if (lower[1] === "legacy" && lname.endsWith(".job")) return artifact("scheduled_task");
+      return { kind: "ignored", reason: "unrecognized ScheduledTasks file" };
+    case "pca":
+      return lname.endsWith(".txt") ? artifact("pca_log") : { kind: "ignored", reason: "unrecognized PCA file" };
+    case "setupapi":
+      return /^setupapi.*\.log$/.test(lname) ? artifact("setupapi_log") : { kind: "ignored", reason: "not a SetupAPI log" };
+    case "ual":
+      return lname.endsWith(".mdb") ? artifact("ual_db") : { kind: "ignored", reason: "UAL transaction log/checkpoint (the .mdb databases are parsed)" };
+    case "browsers": {
+      if (lower[2] === "webcache") {
+        return lname === "webcachev01.dat"
+          ? artifact("webcache_db", profile)
+          : { kind: "ignored", reason: "WebCache transaction log/checkpoint (not replayed)" };
+      }
+      if (parts.length < 4) return { kind: "ignored", reason: "browser file outside <profile>\\<browser>" };
+      const dir = relPath.replace(/\/[^/]*$/, "");
+      if (lname.endsWith("-wal") && BROWSER_DBS.has(lname.slice(0, -4))) return { kind: "sidecar", sidecar: "log1", attachTo: `${dir}/${lname.slice(0, -4)}` };
+      if (lname.endsWith("-shm") && BROWSER_DBS.has(lname.slice(0, -4))) return { kind: "sidecar", sidecar: "log2", attachTo: `${dir}/${lname.slice(0, -4)}` };
+      if (lname.endsWith("-journal")) return { kind: "ignored", reason: "SQLite rollback journal (the database itself is consistent)" };
+      if (BROWSER_DBS.has(lname)) return artifact("browser_db", profile, `${dir}/${lname}`);
+      if (lname === "bookmarks" || /\.(jsonlz4|baklz4)$/.test(lname)) return artifact("browser_db", profile);
+      return { kind: "ignored", reason: "unrecognized browser file" };
+    }
+    case "rdpcache":
+      return /\.(bin|bmc)$/.test(lname) ? artifact("rdp_cache", profile) : { kind: "ignored", reason: "not an RDP bitmap cache file" };
+    case "thumbcache":
+      return /^(thumbcache|iconcache)_(?!idx)[^.]+\.db$/.test(lname)
+        ? artifact("thumbcache_db", profile)
+        : { kind: "ignored", reason: "thumbcache index or legacy IconCache.db (no images)" };
+    case "powershelltranscripts":
+      return lname.endsWith(".txt") ? artifact("ps_transcript", lower[1] === "policy" ? null : profile) : { kind: "ignored", reason: "not a transcript" };
+    case "openssh":
+      return artifact("openssh_file", lower[1] === "users" && parts.length > 3 ? parts[2] : null);
+    case "network":
+      if (lower[1] === "etc") return artifact("hosts_file");
+      if (lower[1] === "firewall") return artifact("firewall_log");
+      return { kind: "ignored", reason: "unrecognized Network file" };
+    case "wlan":
+      return lname.endsWith(".xml") ? artifact("wlan_profile") : { kind: "ignored", reason: "not a WLAN profile" };
+    case "sccm":
+      return /\.(log|lo_)$/.test(lname) ? artifact("sccm_log") : { kind: "ignored", reason: "not a ConfigMgr client log" };
+    case "wsl":
+      if (lname === "wsl-distributions.csv" || lname === ".wslconfig" || lower.includes("rootfs")) return artifact("wsl_file", lower[1] === "custom" ? null : profile);
+      return { kind: "ignored", reason: "unrecognized WSL file" };
     default:
       return { kind: "ignored", reason: "not a recognized collector artifact folder" };
   }

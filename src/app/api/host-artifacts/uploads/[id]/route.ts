@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
+import { recordImageDir } from "@/lib/windows-artifacts/record-images";
 import { prisma } from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/api-guard";
 import { guardDeletion } from "@/lib/cases/case-lock";
@@ -176,6 +177,7 @@ export async function DELETE(req: NextRequest, props: Params) {
       include: {
         files: {
           select: {
+            id: true,
             storagePath: true,
             // A hive's own .LOG1/.LOG2 transaction logs are written to
             // their own paths too — needs cleanup here or they're
@@ -211,6 +213,8 @@ export async function DELETE(req: NextRequest, props: Params) {
           try { fs.unlinkSync(payload.decryptedStoragePath); } catch { /* best-effort */ }
         }
       }
+      // RDP cache collages / thumbcache images (rdp_cache, thumbcache_db roles).
+      try { fs.rmSync(await recordImageDir(f.id), { recursive: true, force: true }); } catch { /* best-effort */ }
     }
 
     return NextResponse.json({ success: true });

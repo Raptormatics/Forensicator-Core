@@ -44,6 +44,24 @@ export type WinArtifactFileRole =
   | "recycle_payload"
   | "memory_file"
   | "collector_extra"
+  // Live Forensicator v4.5.0 -WINARTIFACTS additions — win-host-parse.py
+  // (and win-ese-parse.py for webcache_db/ual_db) into ArtifactRecordEntry
+  // rows (see collector-layout.ts).
+  | "scheduled_task"
+  | "pca_log"
+  | "setupapi_log"
+  | "ual_db"
+  | "browser_db"
+  | "webcache_db"
+  | "rdp_cache"
+  | "thumbcache_db"
+  | "ps_transcript"
+  | "openssh_file"
+  | "hosts_file"
+  | "firewall_log"
+  | "wlan_profile"
+  | "sccm_log"
+  | "wsl_file"
   // Linux collector (-A) — every one parsed by linux-parse.py into
   // ArtifactRecordEntry rows (see collector-layout.ts's classifyLinuxPath).
   | "linux_accounts"

@@ -90,6 +90,7 @@ type Detail = {
 type Tab = "overview" | "shimcache" | "amcache" | "userassist" | "bam" | "autoruns" | "prefetch" | "lnk" | "jumplist" | "shellbags" | "mft" | "usnjrnl" | "srum"
   | "wer" | "werdump" | "recyclebin" | "notifications" | "search" | "quarantine" | "quarantinepayloads" | "bits" | "timeline"
   | "accounts" | "registryplugins" | "rec_wmi" | "rec_defender" | "rec_apps" | "rec_other" | "integrity" | "findings"
+  | "rec_tasks" | "rec_browser" | "rec_remote" | "rec_devices" | "rec_images"
   | "lx_accounts" | "lx_logins" | "lx_history" | "lx_ssh" | "lx_persistence" | "lx_processes" | "lx_timeline" | "lx_system"
   | "mc_accounts" | "mc_persistence" | "mc_history" | "mc_ssh" | "mc_processes" | "mc_signing" | "mc_privacy" | "mc_activity" | "mc_timeline" | "mc_system";
 
@@ -97,7 +98,7 @@ type Tab = "overview" | "shimcache" | "amcache" | "userassist" | "bam" | "autoru
 // and every Linux (linux-parse.py) and macOS (mac-parse.py) collector kind —
 // a tab with a `platform` is the only kind a collection from that platform
 // shows besides Overview/Integrity/Findings.
-const RECORD_TABS: { key: Tab; label: string; match: (kind: string) => boolean; empty: string; platform?: "linux" | "macos" }[] = [
+const RECORD_TABS: { key: Tab; label: string; match: (kind: string) => boolean; empty: string; platform?: "linux" | "macos"; flags?: boolean }[] = [
   { key: "lx_accounts", platform: "linux", label: "Accounts & Privilege", match: (k) => /^linux_(account|shadow|group|sudoers)$/.test(k), empty: "No passwd/shadow/group/sudoers in this collection." },
   { key: "lx_logins", platform: "linux", label: "Logins", match: (k) => /^linux_(login|failed_login|login_event)$/.test(k), empty: "No wtmp/btmp/utmp records — the authentication log went to Log Analysis." },
   { key: "lx_history", platform: "linux", label: "Shell History", match: (k) => k === "linux_shell_history", empty: "No shell or application history files." },
@@ -119,6 +120,11 @@ const RECORD_TABS: { key: Tab; label: string; match: (kind: string) => boolean; 
   { key: "rec_wmi", label: "WMI Persistence", match: (k) => k.startsWith("wmi_"), empty: "No WMI subscription data — upload WMI\\PermanentSubscriptions.json (and optionally WMI\\Repository\\OBJECTS.DATA)." },
   { key: "rec_defender", label: "Defender History", match: (k) => k.startsWith("defender_"), empty: "No Defender history — upload Defender\\DetectionHistory and Defender\\Support logs." },
   { key: "rec_apps", label: "Application Artifacts", match: (k) => /^(remote_access|notepad|cloud_sync|security_product|custom)_/.test(k), empty: "No application artifacts — upload the collector's ApplicationArtifacts folder." },
+  { key: "rec_tasks", label: "Tasks & Execution", flags: true, match: (k) => /^(scheduled_task_|pca_|sccm_)/.test(k), empty: "No scheduled task XML, PCA or SCCM logs — collected by -WINARTIFACTS from collector v4.5.0." },
+  { key: "rec_browser", label: "Browser & WebCache", flags: true, match: (k) => /^(browser_|webcache_)/.test(k), empty: "No browser databases or WebCacheV01.dat — collected by -WINARTIFACTS from collector v4.5.0." },
+  { key: "rec_remote", label: "Remote Access, Shell & WSL", flags: true, match: (k) => /^(ps_transcript_|openssh_|ual_|wsl_|rdp_cache_file)/.test(k), empty: "No PowerShell transcripts, OpenSSH, User Access Logging or WSL records." },
+  { key: "rec_devices", label: "Devices & Network", flags: true, match: (k) => /^(setupapi_|hosts_|firewall_|wlan_)/.test(k), empty: "No SetupAPI, hosts file, firewall log or WLAN profile records." },
+  { key: "rec_images", label: "RDP Cache & Thumbnails", match: (k) => /^(rdp_cache_collage|thumbcache_image|iconcache_image)$/.test(k), empty: "No RDP bitmap cache or thumbcache images (thumbcache needs winArtifacts.collect_thumbcache)." },
   { key: "rec_other", label: "NTFS, Payloads & Extras", match: (k) => /^(logfile_|recycle_payload|memory_|log4j_|gpo_report|ram_|clipboard_)/.test(k), empty: "No $LogFile, Recycle Bin payload, memory-file, LOG4J, GPResult or RAM-extra records in this collection." },
 ];
 
@@ -779,7 +785,17 @@ export default function WindowsArtifactDetailPage() {
             filter={{ label: "Types", getValue: (r) => r.kind }}
             columns={[
               { header: "Type", csv: (r) => r.kind, render: (r) => <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-400">{r.kind}</span> },
-              ...(t.platform ? [{
+              ...(t.key === "rec_images" ? [{
+                header: "Image", csv: (r: ArtifactRecord) => String(r.details?.image ?? ""),
+                render: (r: ArtifactRecord) => r.details?.image ? (
+                  <a href={`/api/host-artifacts/records/${r.id}/image`} target="_blank" rel="noopener noreferrer">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={`/api/host-artifacts/records/${r.id}/image`} alt={r.title} loading="lazy"
+                      className={r.kind === "rdp_cache_collage" ? "max-h-48 max-w-md rounded border border-zinc-800" : "max-h-24 max-w-[8rem] rounded border border-zinc-800"} />
+                  </a>
+                ) : <span className="text-xs text-zinc-700">—</span>,
+              }] : []),
+              ...(t.platform || t.flags ? [{
                 header: "Flags", wrap: true, csv: (r: ArtifactRecord) => String(r.details?.findings ?? ""),
                 render: (r: ArtifactRecord) => {
                   const flags = String(r.details?.findings ?? "").split(",").filter(Boolean);

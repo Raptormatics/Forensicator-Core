@@ -250,6 +250,166 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
       cond("summary", "contains", "populated=true", "c2"),
     ],
   },
+  // ── Collector v4.5.0 Windows artifacts (win-host-parse.py / win-ese-parse.py) ──
+  {
+    name: "Scheduled Task Runs an Encoded or Download Command",
+    description: "A scheduled task's action uses an encoded PowerShell command, a download cradle or Invoke-Expression — a common persistence and staging technique",
+    severity: "high",
+    logic: "AND",
+    tags: ["persistence", "scheduled-task", "execution"],
+    conditions: [
+      cond("category", "equals", "scheduled_task_action", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(encoded_command|download_cradle|invoke_expression|amsi_or_logging_bypass)\\b", "c2"),
+    ],
+  },
+  {
+    name: "Hidden Third-Party Scheduled Task",
+    description: "A scheduled task outside \\Microsoft\\ is marked Hidden — hidden from the Task Scheduler UI by default; legitimate updaters do this too, so check the action",
+    severity: "medium",
+    logic: "AND",
+    tags: ["persistence", "scheduled-task", "defense-evasion"],
+    conditions: [
+      cond("category", "equals", "scheduled_task_action", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bhidden_task\\b", "c2"),
+    ],
+  },
+  {
+    name: "Scheduled Task Action in a User-Writable Folder or Running a Script Host",
+    description: "A scheduled task runs a program from AppData, ProgramData, Temp or another user-writable folder, or a third-party task runs PowerShell/cmd",
+    severity: "medium",
+    logic: "AND",
+    tags: ["persistence", "scheduled-task"],
+    conditions: [
+      cond("category", "equals", "scheduled_task_action", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(user_writable_path|script_host_action|microsoft_folder_unusual_action|legacy_job_file)\\b", "c2"),
+    ],
+  },
+  {
+    name: "Suspicious PowerShell in a Transcript or SCCM Log",
+    description: "A PowerShell transcript or ConfigMgr execution log records a download cradle, encoded command, AMSI/logging bypass, Defender tampering, credential theft, attack tooling, shadow-copy deletion or log clearing",
+    severity: "high",
+    logic: "AND",
+    tags: ["execution", "powershell"],
+    conditions: [
+      cond("category", "regex", "^(ps_transcript_(command|session)|sccm_execution)$", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(download_cradle|encoded_command|amsi_or_logging_bypass|defender_tampering|credential_access|attack_tool|shadow_copy_or_backup_deletion|log_clearing|account_change)\\b", "c2"),
+    ],
+  },
+  {
+    name: "Program Launched from a User-Writable Folder (PCA)",
+    description: "The Program Compatibility Assistant recorded a launch from Downloads, AppData, Temp, ProgramData or another user-writable folder — PCA keeps these even after the file is deleted",
+    severity: "low",
+    logic: "AND",
+    tags: ["execution", "staging"],
+    conditions: [
+      cond("category", "regex", "^pca_", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(user_writable_path|remote_access_tool|attack_tool)\\b", "c2"),
+    ],
+  },
+  {
+    name: "USB Storage Device First Connected",
+    description: "SetupAPI recorded the installation of a USB/removable storage device — the time is the first connection (host local time); correlate with LNK, Shellbag and file-access evidence for data theft",
+    severity: "info",
+    logic: "AND",
+    tags: ["removable-media", "exfiltration"],
+    conditions: [
+      cond("category", "equals", "setupapi_device_install", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bremovable_storage\\b", "c2"),
+    ],
+  },
+  {
+    name: "Browser Downloaded an Executable or Container",
+    description: "A browser downloaded an executable, script, installer, disk image or archive — the usual first stage of user-run malware",
+    severity: "low",
+    logic: "AND",
+    tags: ["initial-access", "user-execution"],
+    conditions: [
+      cond("category", "equals", "browser_download", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bexecutable_or_container_download\\b", "c2"),
+    ],
+  },
+  {
+    name: "Browser Download Flagged by Safe Browsing",
+    description: "Chrome/Edge recorded a Safe Browsing verdict (dangerous URL, content, host or unwanted software) on a download",
+    severity: "high",
+    logic: "AND",
+    tags: ["initial-access", "malware"],
+    conditions: [
+      cond("category", "equals", "browser_download", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bsafe_browsing_warning\\b", "c2"),
+    ],
+  },
+  {
+    name: "Hosts File Redirects a Security or Major Domain",
+    description: "The hosts file sends a security-vendor, Microsoft/update, search or banking domain to a non-loopback address — traffic hijacking or update blocking",
+    severity: "high",
+    logic: "AND",
+    tags: ["defense-evasion", "impact"],
+    conditions: [
+      cond("category", "equals", "hosts_entry", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bsecurity_or_major_domain_redirected\\b", "c2"),
+    ],
+  },
+  {
+    name: "Hosts File Blocks a Security or Major Domain",
+    description: "The hosts file points a security-vendor, Microsoft/update or other major domain at loopback — commonly used to stop AV updates or telemetry",
+    severity: "medium",
+    logic: "AND",
+    tags: ["defense-evasion"],
+    conditions: [
+      cond("category", "equals", "hosts_entry", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\bsecurity_or_major_domain_blocked\\b", "c2"),
+    ],
+  },
+  {
+    name: "Windows OpenSSH Key With a Forced Command or Unusual Location",
+    description: "A Windows OpenSSH authorized key runs a fixed command, or an authorized_keys file sits outside the user profile / ProgramData\\ssh",
+    severity: "high",
+    logic: "AND",
+    tags: ["persistence", "ssh"],
+    conditions: [
+      cond("category", "equals", "openssh_authorized_key", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(forced_command|environment_option|unusual_location)\\b", "c2"),
+    ],
+  },
+  {
+    name: "Windows OpenSSH Server Weakened",
+    description: "sshd_config allows empty passwords, password logons or points AuthorizedKeysFile somewhere unusual",
+    severity: "medium",
+    logic: "AND",
+    tags: ["persistence", "ssh"],
+    conditions: [
+      cond("category", "equals", "openssh_config_line", "c1"),
+      cond("summary", "regex", "findings=[^;]*\\b(permissive_setting|unusual_authorized_keys_file)\\b", "c2"),
+    ],
+  },
+  {
+    name: "Windows OpenSSH Logon From the Network",
+    description: "The OpenSSH server log records a successful logon — confirm the account and source address were expected",
+    severity: "low",
+    logic: "AND",
+    tags: ["lateral-movement", "ssh"],
+    conditions: [
+      cond("category", "equals", "openssh_auth_event", "c1"),
+      cond("summary", "contains", "outcome=success", "c2"),
+    ],
+  },
+  {
+    name: "Outbound RDP Client Used",
+    description: "This user's RDP bitmap cache holds tiles from outbound Remote Desktop sessions — review the collages for what was seen on the remote host",
+    severity: "info",
+    logic: "AND",
+    tags: ["lateral-movement", "rdp"],
+    conditions: [cond("category", "equals", "rdp_cache_file", "c1"), cond("summary", "contains", "rdp_client_used", "c2")],
+  },
+  {
+    name: "WSL Distribution Present",
+    description: "A Windows Subsystem for Linux distribution is installed — Linux tooling run inside it is largely invisible to Windows logging; review its shell histories",
+    severity: "info",
+    logic: "AND",
+    tags: ["defense-evasion", "wsl"],
+    conditions: [cond("category", "equals", "wsl_distribution", "c1")],
+  },
   // ── artifact_record subjects (Stage-2 artifact types, see rule-engine.ts)
   {
     name: "WMI Event Consumer Runs a Command or Script",
@@ -369,7 +529,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["execution", "command-and-control", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(reverse_shell)\\b", "c2"),
     ],
   },
@@ -380,7 +540,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["execution", "ingress-tool-transfer", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(download_exec)\\b", "c2"),
     ],
   },
@@ -391,7 +551,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["execution", "obfuscation", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(encoded_exec)\\b", "c2"),
     ],
   },
@@ -402,7 +562,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["defense-evasion", "anti-forensics", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(log_clearing)\\b", "c2"),
     ],
   },
@@ -589,7 +749,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["discovery", "execution", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(attack_tool|recon)\\b", "c2"),
     ],
   },
@@ -633,7 +793,7 @@ export const BUILTIN_RULES: BuiltinRuleDef[] = [
     logic: "AND",
     tags: ["privilege-escalation", "container", "linux"],
     conditions: [
-      cond("category", "regex", "^linux_", "c1"),
+      cond("category", "regex", "^(linux|wsl)_", "c1"),
       cond("summary", "regex", "findings=[^;]*\\b(container_escape)\\b", "c2"),
     ],
   },

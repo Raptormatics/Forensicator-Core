@@ -41,6 +41,7 @@ import { runBitsParse, type BitsJobRow } from "./bits-engine";
 import { runTimelineParse, type TimelineEntryRow } from "./timeline-engine";
 import { runQuarantineEntryParse, runQuarantinePayloadParse, type QuarantineEntryRow, type QuarantinePayloadRow } from "./defender-quarantine-engine";
 import { runRecordParse, type ArtifactRecordRow } from "./record-engine";
+import { recordImageDir } from "./record-images";
 import { runYaraScan } from "@/lib/yara/engine";
 import { buildSubjects, runRules, type StoredWinArtifactRule } from "./rule-engine";
 import { isEnriched, type IocLookupMap } from "@/lib/rule-engine/ioc-lookup";
@@ -84,9 +85,44 @@ const RECORD_ROLES: Record<string, RecordRoleSpec> = {
   recycle_payload:            { script: "payload-parse.py", python: "venv", timeoutSeconds: 15 * 60, label: "Recycle Bin payload", args: (f, p) => [p, "recycle_payload", f.filename] },
   memory_file:                { script: "payload-parse.py", python: "venv", timeoutSeconds: 3 * 60 * 60, label: "memory-backed file", args: (f, p) => [p, "memory_file", f.filename] },
   collector_extra:            { script: "extras-parse.py", python: "venv", timeoutSeconds: 15 * 60, label: "collector extra", args: (f, p) => [p, f.filename] },
+  ...v45Roles(),
   ...linuxRoles(),
   ...macRoles(),
 };
+
+// Collector v4.5.0 -WINARTIFACTS additions — win-host-parse.py, with the
+// file's WindowsArtifacts-relative path; browser databases get their
+// -wal/-shm from the log1/log2 slots, and the image roles an output folder
+// (appended in processWindowsArtifactFile, see IMAGE_ROLES). The two ESE
+// databases go to win-ese-parse.py on the pyesedb (system python) tier.
+function v45Roles(): Record<string, RecordRoleSpec> {
+  const spec = (role: string, label: string, timeoutSeconds = 10 * 60): [string, RecordRoleSpec] =>
+    [role, { script: "win-host-parse.py", python: "venv", timeoutSeconds, label, args: (f, p) => [p, role, f.filename] }];
+  return {
+    ...Object.fromEntries([
+      spec("scheduled_task", "scheduled task"),
+      spec("pca_log", "Program Compatibility Assistant log"),
+      spec("setupapi_log", "SetupAPI log", 20 * 60),
+      spec("ps_transcript", "PowerShell transcript"),
+      spec("openssh_file", "OpenSSH file"),
+      spec("hosts_file", "hosts file"),
+      spec("firewall_log", "Windows Firewall log", 30 * 60),
+      spec("wlan_profile", "WLAN profile"),
+      spec("sccm_log", "SCCM/MECM client log", 20 * 60),
+      spec("wsl_file", "WSL file"),
+    ]),
+    browser_db:    { script: "win-host-parse.py", python: "venv", timeoutSeconds: 20 * 60, label: "browser database", args: (f, p) => [p, "browser_db", f.filename, "", f.log1StoragePath ?? "", f.log2StoragePath ?? ""] },
+    rdp_cache:     { script: "win-host-parse.py", python: "venv", timeoutSeconds: 20 * 60, label: "RDP bitmap cache", args: (f, p) => [p, "rdp_cache", f.filename] },
+    thumbcache_db: { script: "win-host-parse.py", python: "venv", timeoutSeconds: 20 * 60, label: "thumbcache database", args: (f, p) => [p, "thumbcache_db", f.filename] },
+    webcache_db:   { script: "win-ese-parse.py", python: "system", timeoutSeconds: 30 * 60, label: "WebCacheV01.dat", args: (f, p) => [p, "webcache_db", f.filename] },
+    ual_db:        { script: "win-ese-parse.py", python: "system", timeoutSeconds: 30 * 60, label: "User Access Logging database", args: (f, p) => [p, "ual_db", f.filename] },
+  };
+}
+
+/** Roles whose parser writes images (RDP tile collages, thumbcache
+ * entries) — into recordImageDir(fileId), named in each record's
+ * details.image and served by /api/host-artifacts/records/[id]/image. */
+const IMAGE_ROLES = new Set(["rdp_cache", "thumbcache_db"]);
 
 // Linux collector artifacts — one parser, the role and the file's
 // LinuxArtifacts-relative path (Files/<absolute path>, Commands/x.txt, ...)
@@ -1093,6 +1129,22 @@ export async function processWindowsArtifactFile(fileId: string, filePath: strin
           select: { storagePath: true },
         });
         if (keystore?.storagePath) args.push(keystore.storagePath);
+      }
+      // Image roles: a fresh per-file folder (a retry must not keep stale images).
+      if (IMAGE_ROLES.has(file.role)) {
+        const dir = await recordImageDir(fileId);
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(dir, { recursive: true });
+        args.splice(3, 0, dir);
+      }
+      // UAL role names live in SystemIdentity.mdb — pass the sibling from this collection.
+      if (file.role === "ual_db" && !/systemidentity\.mdb$/i.test(file.filename)) {
+        const dir = file.filename.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
+        const identity = await prisma.windowsArtifactFile.findFirst({
+          where: { uploadId: file.uploadId, filename: { equals: `${dir}/SystemIdentity.mdb`, mode: "insensitive" } },
+          select: { storagePath: true },
+        });
+        if (identity?.storagePath) args.push(identity.storagePath);
       }
       // Search rows go straight to the DB in batches (they don't feed rules).
       const result = await runRecordParse(pythonPath, spec.script, args, spec.timeoutSeconds, {

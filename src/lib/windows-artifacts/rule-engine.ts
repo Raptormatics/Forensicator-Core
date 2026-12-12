@@ -56,7 +56,10 @@ const BLANK_SUBJECT_FIELDS: Omit<WinArtifactRuleSubject, "kind" | "refKey"> = {
   summary: null,
 };
 
-const MENTION_ONLY_KINDS = /^(notepad_|cloud_sync_|remote_access_log|security_product_|custom_|gpo_report_|clipboard_)/;
+// Collector v4.5.0 kinds whose path is a download target, a config file, a
+// cached image or a log's own location — not execution or persistence
+// (scheduled_task_action, pca_*, sccm_execution and webcache_file_access keep theirs).
+const MENTION_ONLY_KINDS = /^(notepad_|cloud_sync_|remote_access_log|security_product_|custom_|gpo_report_|clipboard_|browser_|webcache_(visit|download|app_transfer)|thumbcache_|iconcache_|rdp_cache_|openssh_|hosts_|firewall_|wlan_|sccm_log_file|setupapi_|ps_transcript_|wsl_|ual_)/;
 
 export function buildSubjects(data: {
   shimcache: ShimcacheRow[];
