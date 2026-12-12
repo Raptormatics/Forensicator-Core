@@ -125,7 +125,7 @@ export function CaseUploadTokensSection({ caseId, readOnly = false }: { caseId: 
             $env:FORENSICATOR_UPLOAD_CORE_UPLOAD_TOKEN = &quot;{created}&quot;
           </code>
           <p className="text-zinc-500">
-            Or leave <code>upload_token</code> empty in config.json and paste it when Forensicator asks. Don&apos;t store it in config.json.
+            Or set nothing and paste it when Forensicator asks for it. Forensicator refuses tokens written into config.json.
           </p>
         </div>
       )}
