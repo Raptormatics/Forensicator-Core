@@ -21,6 +21,9 @@ export async function startInstall(opts: {
   actor: { id: string; email: string };
   actorIp: string | null;
   metadata?: Record<string, unknown>;
+  /** Enterprise: a newer overlay package to apply with this Core update instead of the
+   *  cached one (forensicator-update.sh --with-overlay; see overlayForCoreUpdate()). */
+  overlayPackagePath?: string | null;
 }): Promise<void> {
   await prisma.auditLog.create({
     data: {
@@ -35,7 +38,11 @@ export async function startInstall(opts: {
     },
   });
 
-  const args = ["--package", opts.packagePath, ...(opts.allowDowngrade ? ["--allow-downgrade"] : [])];
+  const args = [
+    "--package", opts.packagePath,
+    ...(opts.overlayPackagePath ? ["--with-overlay", opts.overlayPackagePath] : []),
+    ...(opts.allowDowngrade ? ["--allow-downgrade"] : []),
+  ];
   const child = spawn("sudo", [UPDATE_SCRIPT, ...args], { detached: true, stdio: "ignore" });
   // Without this, a spawn-level failure (e.g. missing sudo binary) emits an
   // unhandled "error" event, which crashes the whole Node process.

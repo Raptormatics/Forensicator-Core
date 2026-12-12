@@ -28,7 +28,9 @@
  * boundary.
  */
 import fs from "fs";
-import { createHash } from "crypto";
+import os from "os";
+import path from "path";
+import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 import { getActivationState, readActivatedLicense } from "@/lib/license/activation";
 import { getChannel } from "./online";
@@ -155,4 +157,43 @@ export async function downloadOverlayPackage(latest: LatestOverlayInfo): Promise
     return { ok: false, error: "Downloaded package's checksum does not match the overlay server's manifest — refusing to install." };
   }
   return { ok: true, bytes };
+}
+
+export type OverlayForCoreUpdate =
+  | { kind: "none"; reason: string }
+  | { kind: "package"; path: string; version: string }
+  | { kind: "error"; error: string };
+
+/**
+ * Which overlay goes on with a Core update to `coreVersion`.
+ *
+ * forensicator-update.sh --package re-applies the CACHED overlay after extracting the new
+ * Core, and that overlay was built against an older Core: a Core release can outgrow it
+ * (1.4.19 did with the 1.1.x overlays), and the update then fails and rolls back, while the
+ * newer overlay cannot go on first because it requires the newer Core. So when the overlay
+ * channel has a newer version that `coreVersion` satisfies, it is downloaded here and passed
+ * as --with-overlay, and the two install together in one run.
+ *
+ * "none" (with why) when there is nothing to add: no overlay applied, the installed one is
+ * the newest, or the newest needs a later Core than this one. "error" when a fitting overlay
+ * exists but could not be fetched: the caller should not install Core without it, since the
+ * cached overlay may well not build against the new Core.
+ */
+export async function overlayForCoreUpdate(coreVersion: string): Promise<OverlayForCoreUpdate> {
+  const delta = getDeltaState();
+  if (!delta.applied) return { kind: "none", reason: "no Enterprise overlay applied" };
+
+  const check = await checkForOverlay();
+  if (!check.licensed) return { kind: "none", reason: "no Enterprise license activated" };
+  if (!check.ok) return { kind: "error", error: `Could not check for a matching Enterprise update: ${check.error}` };
+  if (!check.updateAvailable) return { kind: "none", reason: `overlay v${delta.version} is the newest` };
+  if (isNewerVersion(check.latest.requiresCoreVersion, coreVersion)) {
+    return { kind: "none", reason: `overlay v${check.latest.version} needs Core v${check.latest.requiresCoreVersion}` };
+  }
+
+  const download = await downloadOverlayPackage(check.latest);
+  if (!download.ok) return { kind: "error", error: `Could not download Enterprise update v${check.latest.version}: ${download.error}` };
+  const file = path.join(os.tmpdir(), `forensicator-overlay-${randomUUID()}.fpk`);
+  fs.writeFileSync(file, download.bytes);
+  return { kind: "package", path: file, version: check.latest.version };
 }

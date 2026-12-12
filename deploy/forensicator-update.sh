@@ -9,7 +9,7 @@
 # replace its own code, or run migrations itself.
 #
 # Usage (as root):
-#   forensicator-update.sh --package /path/to/Forensicator-Core-X.Y.Z.fpk [--allow-downgrade]
+#   forensicator-update.sh --package /path/to/Forensicator-Core-X.Y.Z.fpk [--with-overlay <overlay.fpk>] [--allow-downgrade]
 #   forensicator-update.sh --overlay /path/to/Forensicator-Enterprise-Overlay-X.Y.Z.fpk [--allow-downgrade]
 #   forensicator-update.sh --rollback <backup-id>
 #
@@ -41,6 +41,19 @@
 # (CONFIG_DIR/current-enterprise-delta.fpk, cached from its last
 # successful apply) immediately after extracting the new Core release —
 # see apply_delta_files() and the end of do_install().
+#
+# That cached overlay was built against an OLDER Core, though, and a Core
+# release can outgrow it (Core 1.4.19 did: the 1.1.x overlays no longer
+# build against it, so every Core update on such an instance failed and
+# rolled back, and the newer overlay could not be applied first because it
+# requires the newer Core). --with-overlay breaks that circle: it names a
+# newer overlay package to apply in the same run INSTEAD of the cached
+# one. It is verified (signature, checksum, requiresCoreVersion against
+# the NEW Core version, not older than the installed overlay) before
+# anything is backed up or stopped, and on success it becomes the
+# installed and cached overlay, exactly as --overlay would record it. The
+# Enterprise Admin UI passes it whenever the overlay channel has a newer
+# version that the Core being installed satisfies.
 #
 # The overlay also never ships or overwrites package.json outright (that
 # would stomp Core's own version field and anything else Core's build
@@ -115,18 +128,24 @@ MODE=""
 PACKAGE_PATH=""
 ROLLBACK_ID=""
 ALLOW_DOWNGRADE=0
+WITH_OVERLAY=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --package)    MODE="install"; PACKAGE_PATH="$2"; shift 2 ;;
     --overlay)    MODE="overlay"; PACKAGE_PATH="$2"; shift 2 ;;
     --rollback)   MODE="rollback"; ROLLBACK_ID="$2"; shift 2 ;;
+    --with-overlay) WITH_OVERLAY="$2"; shift 2 ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 if [[ -z "$MODE" ]]; then
-  echo "Usage: $0 --package <file.fpk> [--allow-downgrade] | --overlay <file.fpk> | --rollback <backup-id>" >&2
+  echo "Usage: $0 --package <file.fpk> [--with-overlay <overlay.fpk>] [--allow-downgrade] | --overlay <file.fpk> | --rollback <backup-id>" >&2
+  exit 1
+fi
+if [[ -n "$WITH_OVERLAY" && "$MODE" != "install" ]]; then
+  echo "--with-overlay goes with --package (a Core update); apply an overlay on its own with --overlay." >&2
   exit 1
 fi
 
@@ -316,6 +335,37 @@ merge_overlay_deps() {
   (cd "$APP_DIR" && npm install --package-lock-only)
 }
 
+# Records an overlay as the installed one: its version in DELTA_STATE_FILE
+# and the package itself as DELTA_CACHE_FPK, which every later Core update
+# replays. Only ever called after a confirmed success — a failed-and-
+# rolled-back attempt must leave the previous state (or no state, on a
+# first attempt) exactly as it was. Used by do_overlay() and by
+# do_install() --with-overlay.
+#
+# DELTA_STATE_FILE has to be readable by the app itself (GET
+# /api/admin/updates/status reads it server-side, running as
+# SERVICE_USER, to show the installed overlay version and compute
+# whether a newer one is available) — chmod 600 alone defaults to
+# root:root since this whole script runs as root, which silently made
+# every read fail and getDeltaState() fall back to "no overlay
+# applied", regardless of the real state on disk. DELTA_CACHE_FPK has
+# no such need (only this script itself re-reads it), so it stays
+# root-only.
+record_delta_state() {
+  local version="$1" requires_core="$2" pkg="$3"
+  VERSION="$version" REQUIRES_CORE="$requires_core" STATE_PATH="$DELTA_STATE_FILE" node -e '
+    const fs = require("fs");
+    fs.writeFileSync(process.env.STATE_PATH, JSON.stringify({
+      version: process.env.VERSION,
+      requiresCoreVersion: process.env.REQUIRES_CORE,
+      appliedAt: new Date().toISOString(),
+    }, null, 2));
+  '
+  cp "$pkg" "$DELTA_CACHE_FPK"
+  chown "${SERVICE_USER}:${SERVICE_USER}" "$DELTA_STATE_FILE"
+  chmod 600 "$DELTA_STATE_FILE" "$DELTA_CACHE_FPK"
+}
+
 # Extracts an already-verified overlay package's release.tar.gz over
 # APP_DIR and merges its dependency fragment in — the file-level half of
 # applying the overlay, shared between do_overlay() (a new version) and
@@ -468,9 +518,9 @@ do_install() {
     exit 1
   fi
 
-  local work
+  local work overlay_work=""
   work="$(mktemp -d)"
-  trap 'rm -rf "${work:-}"' EXIT
+  trap 'rm -rf "${work:-}" "${overlay_work:-}"' EXIT
 
   verify_package "$pkg" "$work"
 
@@ -481,6 +531,33 @@ do_install() {
   if [[ "$ALLOW_DOWNGRADE" -ne 1 ]] && version_gte "$current_version" "$new_version"; then
     echo "Refusing downgrade/no-op: installed=${current_version} package=${new_version}. Pass --allow-downgrade to override." >&2
     exit 1
+  fi
+
+  # --with-overlay: every check made here, before the backup and before
+  # anything stops, so a bad overlay package costs no downtime.
+  local overlay_version="" overlay_requires="" current_delta_version
+  current_delta_version="$(installed_delta_version)"
+  if [[ -n "$WITH_OVERLAY" ]]; then
+    if [[ ! -f "$WITH_OVERLAY" ]]; then
+      echo "Overlay package not found: $WITH_OVERLAY" >&2
+      exit 1
+    fi
+    if [[ ! -f "$DELTA_CACHE_FPK" ]]; then
+      echo "--with-overlay is for an instance that already runs the Enterprise overlay; apply it the first time with --overlay, after this Core update." >&2
+      exit 1
+    fi
+    overlay_work="$(mktemp -d)"
+    verify_package "$WITH_OVERLAY" "$overlay_work" "$OVERLAY_PUBLIC_KEY"
+    overlay_version="$(node -p "require('${overlay_work}/manifest.json').version")"
+    overlay_requires="$(node -p "require('${overlay_work}/manifest.json').requiresCoreVersion")"
+    if ! version_gte "$new_version" "$overlay_requires"; then
+      echo "Enterprise overlay v${overlay_version} requires Core v${overlay_requires} or later; this update installs Core v${new_version}." >&2
+      exit 1
+    fi
+    if [[ -n "$current_delta_version" && "$ALLOW_DOWNGRADE" -ne 1 ]] && ! version_gte "$overlay_version" "$current_delta_version"; then
+      echo "Refusing overlay downgrade: installed overlay=${current_delta_version} package=${overlay_version}. Pass --allow-downgrade to override." >&2
+      exit 1
+    fi
   fi
 
   local backup_id
@@ -538,8 +615,15 @@ do_install() {
     # every Core update on an Enterprise instance died at the build.
     # Re-verifies the cached package's signature rather than trusting it's
     # unmodified since it was cached.
-    if [[ -f "$DELTA_CACHE_FPK" ]]; then
-      set_progress "install" "Re-applying the Enterprise overlay (v$(installed_delta_version))"
+    #
+    # With --with-overlay, the newer overlay (verified above) goes on
+    # instead of the cached one, which may no longer build against this
+    # Core — the reason that option exists (see the header).
+    if [[ -n "$WITH_OVERLAY" ]]; then
+      set_progress "install" "Applying Enterprise overlay v${overlay_version} with Core v${new_version}"
+      apply_delta_files "${overlay_work}/release.tar.gz"
+    elif [[ -f "$DELTA_CACHE_FPK" ]]; then
+      set_progress "install" "Re-applying the Enterprise overlay (v${current_delta_version})"
       local replay_work
       replay_work="$(mktemp -d)"
       verify_package "$DELTA_CACHE_FPK" "$replay_work" "$OVERLAY_PUBLIC_KEY"
@@ -576,6 +660,13 @@ do_install() {
     set_progress "install" "Installing Windows Artifact Analysis system dependencies"
     APP_DIR="$APP_DIR" SERVICE_USER="$SERVICE_USER" bash "${APP_DIR}/deploy/install-winartifacts-deps.sh"
 
+    # A newer overlay may need system packages the installed one did not;
+    # its own script, exactly as do_overlay() runs it.
+    if [[ -n "$WITH_OVERLAY" && -f "${APP_DIR}/deploy/install-system-deps.sh" ]]; then
+      set_progress "install" "Installing PCAP/RAM Analysis system dependencies"
+      APP_DIR="$APP_DIR" SERVICE_USER="$SERVICE_USER" bash "${APP_DIR}/deploy/install-system-deps.sh"
+    fi
+
     # Core's migrations and, on an overlaid instance, the overlay's too.
     set_progress "install" "Running database migrations"
     runuser -u "$SERVICE_USER" -- bash -lc "cd '${APP_DIR}' && npx prisma migrate deploy"
@@ -611,7 +702,12 @@ do_install() {
     fi
   fi
 
-  set_progress "complete" "Updated to v${new_version}."
+  if [[ -n "$WITH_OVERLAY" ]]; then
+    record_delta_state "$overlay_version" "$overlay_requires" "$WITH_OVERLAY"
+    set_progress "complete" "Updated to v${new_version} with Enterprise overlay v${overlay_version}."
+  else
+    set_progress "complete" "Updated to v${new_version}."
+  fi
   write_result true "$new_version" "$current_version" "$backup_id" false ""
   clear_progress
 }
@@ -762,29 +858,7 @@ do_overlay() {
     fi
   fi
 
-  # Only written on confirmed success — a failed-and-rolled-back attempt
-  # must leave the previous state (or no state, on a first attempt)
-  # exactly as it was.
-  VERSION="$overlay_version" REQUIRES_CORE="$requires_core_version" STATE_PATH="$DELTA_STATE_FILE" node -e '
-    const fs = require("fs");
-    fs.writeFileSync(process.env.STATE_PATH, JSON.stringify({
-      version: process.env.VERSION,
-      requiresCoreVersion: process.env.REQUIRES_CORE,
-      appliedAt: new Date().toISOString(),
-    }, null, 2));
-  '
-  cp "$pkg" "$DELTA_CACHE_FPK"
-  # DELTA_STATE_FILE has to be readable by the app itself (GET
-  # /api/admin/updates/status reads it server-side, running as
-  # SERVICE_USER, to show the installed overlay version and compute
-  # whether a newer one is available) — chmod 600 alone defaults to
-  # root:root since this whole script runs as root, which silently made
-  # every read fail and getDeltaState() fall back to "no overlay
-  # applied", regardless of the real state on disk. DELTA_CACHE_FPK has
-  # no such need (only this script itself re-reads it, for the replay-
-  # after-a-Core-update step above), so it stays root-only.
-  chown "${SERVICE_USER}:${SERVICE_USER}" "$DELTA_STATE_FILE"
-  chmod 600 "$DELTA_STATE_FILE" "$DELTA_CACHE_FPK"
+  record_delta_state "$overlay_version" "$requires_core_version" "$pkg"
 
   set_progress "complete" "Enterprise overlay applied (v${overlay_version})."
   write_result true "$overlay_version" "$current_version" "$backup_id" false ""
