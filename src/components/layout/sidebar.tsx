@@ -9,6 +9,7 @@ import {
   Crosshair,
   FileSearch,
   FileText,
+  HardDrive,
   Folder,
   Globe,
   LayoutDashboard,
@@ -108,6 +109,15 @@ const NAV: NavItem[] = [
       { label: "Uploads",       href: "/ram-analysis" },
       { label: "Symbol Tables", href: "/ram-analysis/symbols" },
       { label: "Rules",         href: "/ram-analysis/rules" },
+    ],
+  },
+  {
+    kind: "group",
+    label: "Disk Analysis",
+    icon: HardDrive,
+    children: [
+      { label: "Images",    href: "/disk-analysis" },
+      { label: "Add Image", href: "/disk-analysis/add" },
     ],
   },
   {

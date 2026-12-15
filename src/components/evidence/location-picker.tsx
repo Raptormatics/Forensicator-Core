@@ -9,7 +9,9 @@ type Loc = { id: string; name: string; note: string | null };
 type Entry = { name: string; type: "dir" | "file" | "other"; size: string; modified: string | null };
 
 export function LocationPicker({ caseId, folderId, folderLabel, onClose, onAdded }: {
-  caseId: string; folderId: string | null; folderLabel: string; onClose: () => void; onAdded: (message: string) => void;
+  caseId: string; folderId: string | null; folderLabel: string; onClose: () => void;
+  /** result: what the API returned (link: the items created; copy: the jobs queued). */
+  onAdded: (message: string, result: { mode: "link" | "copy"; items?: { id: string; name: string; kind: string }[] }) => void;
 }) {
   const [locations, setLocations] = useState<Loc[] | null>(null);
   const [loc, setLoc] = useState<Loc | null>(null);
@@ -57,7 +59,7 @@ export function LocationPicker({ caseId, folderId, folderLabel, onClose, onAdded
     if (!res.ok) { setError(body.error ?? "Could not add the files."); return; }
     onAdded(mode === "link"
       ? `Linked ${body.files} file(s) (${body.sizeText}) from ${loc.name}. They are being hashed.`
-      : `Copying ${body.files} file(s) (${body.sizeText}) from ${loc.name} into the store.`);
+      : `Copying ${body.files} file(s) (${body.sizeText}) from ${loc.name} into the store.`, body);
   }
 
   return (
