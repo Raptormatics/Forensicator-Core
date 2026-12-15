@@ -724,6 +724,7 @@ do_install() {
   fi
   write_result true "$new_version" "$current_version" "$backup_id" false ""
   clear_progress
+  prune_backups
 }
 
 do_overlay() {
@@ -877,6 +878,16 @@ do_overlay() {
   set_progress "complete" "Enterprise overlay applied (v${overlay_version})."
   write_result true "$overlay_version" "$current_version" "$backup_id" false ""
   clear_progress
+  prune_backups
+}
+
+# Keeps the newest FORENSICATOR_KEEP_BACKUPS backups (default 5, 0 = all) after
+# a successful update or overlay apply. Never fails the update.
+prune_backups() {
+  if [[ -f "${APP_DIR}/deploy/prune-update-backups.sh" ]]; then
+    FORENSICATOR_ENV_FILE="$ENV_FILE" bash "${APP_DIR}/deploy/prune-update-backups.sh" "$BACKUPS_DIR" \
+      || echo "WARNING: could not prune old update backups in ${BACKUPS_DIR}" >&2
+  fi
 }
 
 write_result() {

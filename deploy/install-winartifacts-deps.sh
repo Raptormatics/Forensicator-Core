@@ -265,3 +265,13 @@ if [[ ! -d "$EVIDENCE_STORE_DIR" ]]; then
   install -d -m 755 "$(dirname "$EVIDENCE_STORE_DIR")"
   install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$EVIDENCE_STORE_DIR"
 fi
+
+# ── Old update backups ───────────────────────────────────────────────────────
+# Also not a Windows Artifact dependency: run from here so the update that ships
+# prune-update-backups.sh prunes too (the updater running it is the installed,
+# older one). The backup this update just made is the newest, so it is kept.
+if [[ -d "${APP_DIR}/backups" ]]; then
+  echo "==> Removing old update backups (FORENSICATOR_KEEP_BACKUPS, default 5)"
+  bash "${APP_DIR}/deploy/prune-update-backups.sh" "${APP_DIR}/backups" \
+    || echo "WARNING: could not prune old update backups in ${APP_DIR}/backups"
+fi
