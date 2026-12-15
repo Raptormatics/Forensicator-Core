@@ -196,6 +196,60 @@ if ! python3 -c "import pyesedb" >/dev/null 2>&1; then
   python3 -c "import pyesedb; print('pyesedb', pyesedb.get_version())"
 fi
 
+# ── Disk image reading (Evidence Store disk explorer) ────────────────────────
+# libyal libraries (LGPL-3.0) for src/lib/evidence/image-read.py: image formats,
+# partition tables and file systems. Built from pinned release tarballs exactly
+# like libscca/libfsntfs above. Rebuilt when the installed module reports a
+# different version from the pin, so raising a pin upgrades it on the next update.
+# A failed build only disables the formats that library reads; it never stops
+# the install.
+build_libyal() {
+  local lib="$1" version="$2" flavour="$3" sha256="$4" module="$5"
+  local installed
+  installed="$(python3 -c "import ${module}; print(${module}.get_version())" 2>/dev/null || true)"
+  [[ "$installed" == "$version" ]] && return 0
+
+  echo "==> Building ${lib} ${version} from source (disk image reading${installed:+, replacing ${installed}})"
+  if [[ -z "${LIBYAL_BUILD_DEPS_DONE:-}" ]]; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config python3-dev python3-setuptools zlib1g-dev libssl-dev
+    LIBYAL_BUILD_DEPS_DONE=1
+  fi
+  local dir
+  dir="$(mktemp -d)"
+  (
+    set -e
+    curl -fsSL -o "${dir}/${lib}.tar.gz" "https://github.com/libyal/${lib}/releases/download/${version}/${lib}-${flavour}-${version}.tar.gz"
+    echo "${sha256}  ${dir}/${lib}.tar.gz" | sha256sum -c -
+    tar -xzf "${dir}/${lib}.tar.gz" -C "$dir"
+    cd "${dir}/${lib}-${version}"
+    ./configure --enable-python >/dev/null
+    make -j"$(nproc)" >/dev/null
+    make install >/dev/null
+    ldconfig
+    # Same versioned dist-packages gotcha as libscca above.
+    local site so
+    site="$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib'))")"
+    mkdir -p "$site"
+    for so in /usr/local/lib/python3/dist-packages/${module}*.so; do
+      [[ -e "$so" ]] && cp "$so" "$site/"
+    done
+    python3 -c "import ${module}; print('${module}', ${module}.get_version())"
+  ) || echo "WARNING: ${lib} ${version} failed to build; the disk explorer can't read what it covers until it is installed"
+  rm -rf "$dir"
+}
+
+#            library    version   flavour       sha256                                                            module
+build_libyal libewf     20260924  experimental  e2da4fdb8999b855948863d1bcb11e9427af959e789093491ed94dca397905b5  pyewf
+build_libyal libvmdk    20260714  alpha         8f429818aac09bd0457e6f550d39e705787856f7523d7b3c82caa8ee759678b1  pyvmdk
+build_libyal libvhdi    20260901  alpha         b5c6f10b94bdea5b902fc74a984f0ae4c29b9bb24f81b6318c5b38d60bba24f2  pyvhdi
+build_libyal libqcow    20260703  alpha         d72f26f0c0610960bc02ec7c664b29d53c1e5744052a4eeea885ed502928c04b  pyqcow
+build_libyal libvsmbr   20240505  experimental  64b73098192929944bb5fb13eebd0dc32ee35fcd8a7a74f29f1ada87a0d37845  pyvsmbr
+build_libyal libfsext   20260821  experimental  1d06c00fb077c00110a0e5958555cf1ae9341ed436a4c1ad47513f0530466aab  pyfsext
+build_libyal libfsfat   20260826  experimental  c9cc019b5e45944526aff44594475ea0ca5f75e13d2534a5a081632ef3fdbe3b  pyfsfat
+build_libyal libfshfs   20260922  experimental  44e2b92fb9f6e54074615eabeb6908473eb20f00cfd05ca638802ad794c6a067  pyfshfs
+build_libyal libfsapfs  20261030  experimental  c727d23197af3f2c9e39618545c4719366633a666725b83be2a3214a48a11df5  pyfsapfs
+
 if [[ ! -x "${APP_DIR}/.venvs/winartifacts/bin/python3" ]]; then
   echo "==> Creating Windows Artifact Analysis venv"
   # python3-venv isn't pulled in by the libscca branch above when libscca

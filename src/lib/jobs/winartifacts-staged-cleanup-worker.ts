@@ -20,6 +20,7 @@ import { getWinArtifactsStagedCleanupQueue, type WinArtifactsStagedCleanupJobDat
 import { prisma } from "@/lib/db/prisma";
 import { sweepExpiredEvidenceUploads } from "@/lib/evidence/store";
 import { sweepOrphanAnalysisFiles } from "@/lib/shared/analysis-upload-files";
+import { startEvidenceJobWorker } from "@/lib/evidence/jobs";
 
 const WIN_ARTIFACTS_STAGED_CLEANUP_QUEUE = "forensicator-winartifacts-staged-cleanup";
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -53,6 +54,9 @@ async function processWinArtifactsStagedCleanup(_job: Job<WinArtifactsStagedClea
 }
 
 export function startWinArtifactsStagedCleanupWorker() {
+  // The Evidence Store's job worker starts here: worker.ts and queues.ts are replaced by the
+  // Enterprise overlay, and both versions start this worker.
+  startEvidenceJobWorker();
   const worker = new Worker<WinArtifactsStagedCleanupJobData>(WIN_ARTIFACTS_STAGED_CLEANUP_QUEUE, processWinArtifactsStagedCleanup, {
     connection: getRedisConnection(),
     concurrency: 1,

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, HardDrive, Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { formatBytes } from "@/lib/evidence/client-upload";
+import { EvidenceLocationsSettings } from "@/components/evidence/locations-settings";
 
 type Space = { totalBytes: string; freeBytes: string; reserveBytes: string; writable: boolean; error: string | null };
 type Source = {
@@ -217,6 +218,8 @@ export default function EvidenceStorageSettingsPage() {
           </tbody>
         </table>
       </section>
+
+      <EvidenceLocationsSettings organizations={data.organizations} />
     </div>
   );
 }

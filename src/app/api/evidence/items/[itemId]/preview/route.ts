@@ -7,7 +7,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import { evidenceActor, itemFor } from "@/lib/evidence/access";
-import { absolutePath, logCustody } from "@/lib/evidence/store";
+import { logCustody } from "@/lib/evidence/store";
+import { itemFilePath, ItemFileError } from "@/lib/evidence/item-file";
 import { prisma } from "@/lib/db/prisma";
 
 export const runtime = "nodejs";
@@ -24,14 +25,18 @@ export async function GET(req: NextRequest, props: Params) {
   const loaded = await itemFor(who.actor, itemId);
   if (loaded instanceof NextResponse) return loaded;
   const { item, kase } = loaded;
-  if (!item.blob) return NextResponse.json({ error: "This item has no stored bytes." }, { status: 404 });
+  let file: string;
+  try { file = await itemFilePath(item); } catch (e) {
+    if (e instanceof ItemFileError) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
 
   let offset = Number(req.nextUrl.searchParams.get("offset") ?? 0);
   if (!Number.isSafeInteger(offset) || offset < 0) offset = 0;
   const size = Number(item.sizeBytes);
   if (offset > size) offset = Math.max(0, size - PREVIEW_BYTES);
 
-  const fh = await fs.promises.open(absolutePath(item.blob.source, item.blob.relPath), "r").catch(() => null);
+  const fh = await fs.promises.open(file, "r").catch(() => null);
   if (!fh) return NextResponse.json({ error: "The stored file is not readable: its storage source may be unmounted." }, { status: 503 });
   let data: Buffer;
   try {

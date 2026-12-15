@@ -8,7 +8,8 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import { Readable } from "stream";
 import { evidenceActor, itemFor } from "@/lib/evidence/access";
-import { absolutePath, logCustody } from "@/lib/evidence/store";
+import { logCustody } from "@/lib/evidence/store";
+import { itemFilePath, ItemFileError } from "@/lib/evidence/item-file";
 import { prisma } from "@/lib/db/prisma";
 
 export const runtime = "nodejs";
@@ -28,9 +29,11 @@ export async function GET(req: NextRequest, props: Params) {
   const loaded = await itemFor(who.actor, itemId);
   if (loaded instanceof NextResponse) return loaded;
   const { item, kase } = loaded;
-  if (!item.blob) return NextResponse.json({ error: "This item has no stored bytes." }, { status: 404 });
-
-  const file = absolutePath(item.blob.source, item.blob.relPath);
+  let file: string;
+  try { file = await itemFilePath(item); } catch (e) {
+    if (e instanceof ItemFileError) return NextResponse.json({ error: e.message }, { status: e.status });
+    throw e;
+  }
   const size = item.sizeBytes;
   let start = BigInt(0);
   let end = size - BigInt(1);
@@ -43,10 +46,6 @@ export async function GET(req: NextRequest, props: Params) {
     else { const n = BigInt(m[2]); start = n >= size ? BigInt(0) : size - n; }
     if (start > end || start >= size) return new NextResponse(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
     partial = true;
-  }
-
-  try { await fs.promises.access(file, fs.constants.R_OK); } catch {
-    return NextResponse.json({ error: "The stored file is not readable: its storage source may be unmounted." }, { status: 503 });
   }
 
   if (!partial || start === BigInt(0)) {

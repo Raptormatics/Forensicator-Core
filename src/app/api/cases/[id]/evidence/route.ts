@@ -34,7 +34,7 @@ export async function GET(req: NextRequest, props: Params) {
     prisma.evidenceItem.findMany({
       where: { caseId: kase.id, folderId },
       orderBy: { name: "asc" },
-      select: { id: true, name: true, kind: true, sizeBytes: true, sha256: true, md5: true, sha1: true, hashStatus: true, createdAt: true, addedById: true, notes: true },
+      select: { id: true, name: true, kind: true, sizeBytes: true, sha256: true, md5: true, sha1: true, hashStatus: true, createdAt: true, addedById: true, notes: true, storage: true, locationPath: true, derivedFromId: true, location: { select: { name: true } } },
     }),
     prisma.evidenceUpload.findMany({
       where: { caseId: kase.id, status: "uploading", folderId },

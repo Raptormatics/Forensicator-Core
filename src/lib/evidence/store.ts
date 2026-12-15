@@ -141,14 +141,17 @@ export async function quotaFor(scope: string): Promise<bigint | null> {
   return row ? row.quotaBytes : defaultQuotaBytes();
 }
 
-/** Stored bytes (each blob once) plus the full declared size of uploads in progress. */
+/** Stored bytes (each blob once) plus the full size of uploads, copies from evidence
+ *  locations and collections from disk images still in progress. */
 export async function usageFor(scope: string): Promise<{ storedBytes: bigint; uploadingBytes: bigint; usedBytes: bigint }> {
-  const [stored, uploading] = await Promise.all([
+  const organizationId = scope === "none" ? null : scope;
+  const [stored, uploading, jobs] = await Promise.all([
     prisma.evidenceBlob.aggregate({ where: { scope }, _sum: { sizeBytes: true } }),
-    prisma.evidenceUpload.aggregate({ where: { status: "uploading", organizationId: scope === "none" ? null : scope }, _sum: { totalBytes: true } }),
+    prisma.evidenceUpload.aggregate({ where: { status: "uploading", organizationId }, _sum: { totalBytes: true } }),
+    prisma.evidenceJob.aggregate({ where: { status: { in: ["queued", "running"] }, kind: { in: ["copy_from_location", "collect"] }, organizationId }, _sum: { totalBytes: true } }),
   ]);
   const storedBytes = stored._sum.sizeBytes ?? BigInt(0);
-  const uploadingBytes = uploading._sum.totalBytes ?? BigInt(0);
+  const uploadingBytes = (uploading._sum.totalBytes ?? BigInt(0)) + (jobs._sum.totalBytes ?? BigInt(0));
   return { storedBytes, uploadingBytes, usedBytes: storedBytes + uploadingBytes };
 }
 

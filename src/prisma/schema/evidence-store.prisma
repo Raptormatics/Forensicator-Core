@@ -86,18 +86,31 @@ model EvidenceItem {
   name           String
   /// file | disk_image | memory_image | pcap | evtx | archive | document (detected from the name/content)
   kind           String   @default("file")
-  /// stored (bytes on a storage source). Later: linked, extracted.
+  /// stored (bytes on a storage source) | linked (stays on an evidence location, read in place)
   storage        String   @default("stored")
   blobId         String?  @map("blob_id") @db.Uuid
   blob           EvidenceBlob? @relation(fields: [blobId], references: [id])
   sizeBytes      BigInt   @map("size_bytes")
-  sha256         String
-  sha1           String
-  md5            String
+  /// Null only while a linked item is still being hashed (hashStatus pending).
+  sha256         String?
+  sha1           String?
+  md5            String?
   /// Hash the uploader supplied (acquisition log); compared on arrival.
   expectedHash   String?  @map("expected_hash")
-  /// hashed | verified | mismatch
+  /// pending (linked, hash job queued or running) | hashed | verified | mismatch | failed
   hashStatus     String   @default("hashed") @map("hash_status")
+  /// Linked items: the location and the path under its root ("host01/disk.E01").
+  locationId     String?  @map("location_id") @db.Uuid
+  location       EvidenceLocation? @relation(fields: [locationId], references: [id])
+  locationPath   String?  @map("location_path")
+  /// Collected from a disk image: the image item and where inside it
+  /// ({ volume, path, stream?, imageName }).
+  derivedFromId  String?  @map("derived_from_id") @db.Uuid
+  derivedFrom    Json?    @map("derived_from")
+  /// Disk images: what image-read.py's "info" returned (format, size, volumes, stored
+  /// hashes), and the result of a full verify ({ status, md5, sha1, sha256, at }).
+  imageInfo      Json?    @map("image_info")
+  imageVerify    Json?    @map("image_verify")
   /// Relative path the file had in an uploaded folder, if any.
   originalPath   String?  @map("original_path")
   notes          String?  @db.Text
@@ -108,6 +121,8 @@ model EvidenceItem {
 
   @@index([caseId, folderId])
   @@index([blobId])
+  @@index([locationId])
+  @@index([derivedFromId])
   @@index([sha256])
   @@map("evidence_items")
 }
@@ -160,4 +175,56 @@ model EvidenceCustodyEvent {
   @@index([itemId, at])
   @@index([caseId, at])
   @@map("evidence_custody_events")
+}
+
+/// A read-only directory on the server (NFS/SMB/USB mount, local disk) that holds evidence,
+/// registered by an instance administrator. Users browse it from a case and link files
+/// (read in place, never copied) or copy them into the case's store.
+model EvidenceLocation {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String
+  /// Absolute directory on the Core server. Every access is resolved with realpath and
+  /// must stay under it.
+  rootPath        String   @unique @map("root_path")
+  /// Organizations that may use it; empty = every organization.
+  organizationIds String[] @default([]) @map("organization_ids") @db.Uuid
+  enabled         Boolean  @default(true)
+  note            String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  items EvidenceItem[]
+
+  @@map("evidence_locations")
+}
+
+/// Background work on evidence: hashing a linked file, copying a file from a location into
+/// the store, collecting files out of a disk image, verifying an image's stored hash.
+/// Runs on the forensicator-evidence-jobs queue (src/lib/evidence/jobs.ts).
+model EvidenceJob {
+  id             String   @id @default(uuid()) @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  /// hash_linked | copy_from_location | collect | verify_image
+  kind           String
+  /// queued | running | done | failed
+  status         String   @default("queued")
+  /// What the job works on: the item (hash, verify, collect source) and its parameters.
+  itemId         String?  @map("item_id") @db.Uuid
+  params         Json
+  /// Short description for the jobs list ("Copy disk.E01 from Lab NAS").
+  label          String
+  totalBytes     BigInt   @default(0) @map("total_bytes")
+  doneBytes      BigInt   @default(0) @map("done_bytes")
+  /// Items the job created (copy, collect).
+  resultItemIds  String[] @default([]) @map("result_item_ids") @db.Uuid
+  error          String?
+  createdById    String   @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  finishedAt     DateTime? @map("finished_at")
+
+  @@index([caseId, createdAt])
+  @@index([status])
+  @@map("evidence_jobs")
 }

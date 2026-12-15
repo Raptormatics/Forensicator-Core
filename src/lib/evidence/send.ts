@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import { prisma } from "@/lib/db/prisma";
-import type { EvidenceItem, EvidenceBlob, EvidenceStorageSource } from "@prisma/client";
+import type { EvidenceItem, EvidenceBlob, EvidenceStorageSource, EvidenceLocation } from "@prisma/client";
 import { getPcapDir, getRamDir, getWinArtifactsDir, getWinArtifactsMaxUploadBytes } from "@/lib/settings/system";
 import { getPcapQueue, getRamQueue, getWinArtifactsQueue } from "@/lib/jobs/queues";
 import { ALLOWED_OS_TYPES, getMaxBytes as getRamMaxBytes, matchedExtension } from "@/lib/ram-analysis/upload-shared";
@@ -20,23 +20,30 @@ import { createLogUpload } from "@/lib/log-analysis/create-upload";
 import { classifyForUpload } from "@/lib/windows-artifacts/collector-layout";
 import { parseCollectionManifest, verifyAgainstManifest, type ParsedCollectionManifest } from "@/lib/windows-artifacts/collection-manifest";
 import type { WinArtifactFileRole } from "@/lib/windows-artifacts/types";
-import { absolutePath, formatBytes, logCustody, type CustodyActor } from "./store";
+import { formatBytes, logCustody, type CustodyActor } from "./store";
+import { itemFilePath, notHashedYet } from "./item-file";
 
-export type StoredItem = EvidenceItem & { blob: (EvidenceBlob & { source: EvidenceStorageSource }) | null };
+export type StoredItem = EvidenceItem & { blob: (EvidenceBlob & { source: EvidenceStorageSource }) | null; location?: EvidenceLocation | null };
 export type SendCase = { id: string; organizationId: string | null };
 export type SendResult = { ok: true; target: string; uploadId: string; href: string; detail?: string } | { ok: false; status: number; error: string };
 
 const fail = (status: number, error: string): SendResult => ({ ok: false, status, error });
 
-function blobPath(item: StoredItem): string {
-  if (!item.blob) throw new Error("This item has no stored bytes.");
-  return absolutePath(item.blob.source, item.blob.relPath);
+/** Stored blob, or the file on an evidence location for linked items. */
+function blobPath(item: StoredItem): Promise<string> {
+  return itemFilePath(item);
 }
 
-/** Puts the item's bytes at `dest`: hardlink, or a copy across file systems (space-checked). */
+/** Puts the item's bytes at `dest`: hardlink, or a copy across file systems (space-checked).
+ *  A linked item becomes a symlink to the file on its (read-only) evidence location, so a
+ *  multi-GB image is never copied; deleting the analysis removes only the symlink. */
 export async function materialize(item: StoredItem, dest: string): Promise<void> {
-  const src = blobPath(item);
+  const src = await blobPath(item);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+  if (item.storage === "linked") {
+    await fs.promises.symlink(src, dest);
+    return;
+  }
   try {
     await fs.promises.link(src, dest);
     return;
@@ -64,10 +71,12 @@ type Meta = { hostname?: string | null; assetName?: string | null; ipAddress?: s
 // ── Log Analysis ─────────────────────────────────────────────────────────────
 
 export async function sendToLog(item: StoredItem, kase: SendCase, actor: CustodyActor & { id: string }, opts: Meta & { sourceType?: string | null }): Promise<SendResult> {
+  const pending = notHashedYet(item);
+  if (pending) return fail(409, pending);
   const evtx = item.kind === "evtx" || item.name.toLowerCase().endsWith(".evtx");
   if (!evtx && !opts.sourceType) return fail(400, "Choose the log format (decoder) for this file.");
   const result = await createLogUpload({
-    filename: item.name, size: Number(item.sizeBytes), read: () => fs.promises.readFile(blobPath(item)),
+    filename: item.name, size: Number(item.sizeBytes), read: async () => fs.promises.readFile(await blobPath(item)),
     sourceType: opts.sourceType || "windows-event",
     hostname: opts.hostname, assetName: opts.assetName, ipAddress: opts.ipAddress,
     notes: provenanceNote(item, opts.notes), uploadedById: actor.id, kase,
@@ -82,13 +91,15 @@ export async function sendToLog(item: StoredItem, kase: SendCase, actor: Custody
 const PCAP_MAX_BYTES = 500 * 1024 * 1024; // same as POST /api/pcap-analysis/uploads
 
 export async function sendToPcap(item: StoredItem, kase: SendCase, actor: CustodyActor & { id: string }, opts: Meta): Promise<SendResult> {
+  const pending = notHashedYet(item);
+  if (pending) return fail(409, pending);
   const ext = path.extname(item.name).toLowerCase();
   if (ext !== ".pcap" && ext !== ".pcapng") return fail(400, "Only .pcap and .pcapng files can go to PCAP Analysis (rename the item if it is a capture with another extension).");
   if (item.sizeBytes > BigInt(PCAP_MAX_BYTES)) return fail(413, "Maximum PCAP file size is 500 MB.");
 
   const upload = await prisma.pcapUpload.create({
     data: {
-      filename: item.name, fileSize: Number(item.sizeBytes), sha256: item.sha256, status: "queued",
+      filename: item.name, fileSize: Number(item.sizeBytes), sha256: item.sha256!, status: "queued",
       hostname: opts.hostname ?? null, assetName: opts.assetName ?? null, ipAddress: opts.ipAddress ?? null,
       notes: provenanceNote(item, opts.notes), uploadedById: actor.id, organizationId: kase.organizationId, caseId: kase.id,
     },
@@ -109,6 +120,8 @@ export async function sendToPcap(item: StoredItem, kase: SendCase, actor: Custod
 // ── RAM Analysis ─────────────────────────────────────────────────────────────
 
 export async function sendToRam(item: StoredItem, kase: SendCase, actor: CustodyActor & { id: string }, opts: Meta & { osType?: string | null }): Promise<SendResult> {
+  const pending = notHashedYet(item);
+  if (pending) return fail(409, pending);
   const osType = opts.osType ?? "";
   if (!ALLOWED_OS_TYPES.includes(osType)) return fail(400, "Choose the memory image's operating system.");
   const ext = matchedExtension(item.name, osType);
@@ -117,7 +130,7 @@ export async function sendToRam(item: StoredItem, kase: SendCase, actor: Custody
 
   const upload = await prisma.ramUpload.create({
     data: {
-      filename: item.name, fileSize: item.sizeBytes, sha256: item.sha256, status: "queued", storagePath: "", osType,
+      filename: item.name, fileSize: item.sizeBytes, sha256: item.sha256!, status: "queued", storagePath: "", osType,
       hostname: opts.hostname ?? null, assetName: opts.assetName ?? null, ipAddress: opts.ipAddress ?? null,
       notes: provenanceNote(item, opts.notes), uploadedById: actor.id, organizationId: kase.organizationId, caseId: kase.id,
     },
@@ -144,7 +157,7 @@ export async function itemsUnder(caseId: string, folderId: string | null): Promi
   const out: { item: StoredItem; relPath: string }[] = [];
   const walk = async (id: string | null, prefix: string, depth: number) => {
     if (depth > 32) return;
-    const items = await prisma.evidenceItem.findMany({ where: { caseId, folderId: id }, include: { blob: { include: { source: true } } } });
+    const items = await prisma.evidenceItem.findMany({ where: { caseId, folderId: id }, include: { blob: { include: { source: true } }, location: true } });
     for (const item of items) out.push({ item, relPath: prefix + item.name });
     const subs = await prisma.evidenceFolder.findMany({ where: { caseId, parentId: id }, select: { id: true, name: true } });
     for (const f of subs) await walk(f.id, `${prefix}${f.name}/`, depth + 1);
@@ -184,6 +197,8 @@ export async function sendFolderToHostArtifacts(
 ): Promise<SendResult> {
   const entries = await itemsUnder(kase.id, folder?.id ?? null);
   if (entries.length === 0) return fail(400, "This folder has no files.");
+  const unhashed = entries.map((e) => notHashedYet(e.item)).find(Boolean);
+  if (unhashed) return fail(409, unhashed);
 
   type Pending = { item: StoredItem; relPath: string; role: WinArtifactFileRole; profileName: string | null; provenance: string | null; manifestPath: string | null; log1?: StoredItem; log2?: StoredItem; usnMeta?: StoredItem };
   const byGroup = new Map<string, Pending>();
@@ -197,7 +212,7 @@ export async function sendFolderToHostArtifacts(
     const c = classifyForUpload(relPath);
     if (c.kind === "manifest") {
       try {
-        manifest = parseCollectionManifest(await fs.promises.readFile(blobPath(item)));
+        manifest = parseCollectionManifest(await fs.promises.readFile(await blobPath(item)));
       } catch (e) {
         return fail(400, `The collection manifest ${raw} could not be parsed: ${(e as Error).message}`);
       }
@@ -248,12 +263,12 @@ export async function sendFolderToHostArtifacts(
     const created: string[] = [];
     try {
       for (const p of pending) {
-        const integrity = verifyAgainstManifest(manifest, p.manifestPath, p.item.sha256);
+        const integrity = verifyAgainstManifest(manifest, p.manifestPath, p.item.sha256!);
         const row = await prisma.windowsArtifactFile.create({
           data: {
-            uploadId: upload.id, role: p.role, filename: p.relPath, fileSize: p.item.sizeBytes, sha256: p.item.sha256, status: "queued",
+            uploadId: upload.id, role: p.role, filename: p.relPath, fileSize: p.item.sizeBytes, sha256: p.item.sha256!, status: "queued",
             profileName: p.profileName, provenance: p.provenance,
-            journalMetadataText: p.usnMeta ? await fs.promises.readFile(blobPath(p.usnMeta), "utf8") : null,
+            journalMetadataText: p.usnMeta ? await fs.promises.readFile(await blobPath(p.usnMeta), "utf8") : null,
             manifestSha256: integrity.manifestSha256, integrityStatus: integrity.integrityStatus,
           },
         });
@@ -287,7 +302,7 @@ export async function sendFolderToHostArtifacts(
   const logFailures: string[] = [];
   for (const l of logs) {
     try {
-      let buf = await fs.promises.readFile(blobPath(l.item));
+      let buf = await fs.promises.readFile(await blobPath(l.item));
       if (l.gzip) buf = zlib.gunzipSync(buf);
       const parts = splitAtLines(buf, LOG_PART_BYTES);
       const name = l.relPath.split("/").pop() ?? l.relPath;

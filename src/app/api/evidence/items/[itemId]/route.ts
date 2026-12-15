@@ -10,6 +10,7 @@ import { evidenceActor, itemFor, folderFor, folderTrail, isClosed, jsonSafe } fr
 import { guardCaseOpen, guardDeletion } from "@/lib/cases/case-lock";
 import { absolutePath, cleanName, logCustody, scopeOf } from "@/lib/evidence/store";
 import { withSessionLock } from "@/lib/shared/chunked-upload-state";
+import { jobSummary } from "@/lib/evidence/jobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,15 +24,23 @@ export async function GET(req: NextRequest, props: Params) {
   const loaded = await itemFor(who.actor, itemId);
   if (loaded instanceof NextResponse) return loaded;
   const { item, kase } = loaded;
-  const [custody, trail, addedBy] = await Promise.all([
+  const [custody, trail, addedBy, derivedFromItem, jobs] = await Promise.all([
     prisma.evidenceCustodyEvent.findMany({ where: { itemId: item.id }, orderBy: { at: "asc" } }),
     folderTrail(item.folderId),
     prisma.user.findUnique({ where: { id: item.addedById }, select: { email: true, name: true } }),
+    item.derivedFromId ? prisma.evidenceItem.findUnique({ where: { id: item.derivedFromId }, select: { id: true, name: true } }) : null,
+    prisma.evidenceJob.findMany({ where: { itemId: item.id }, orderBy: { createdAt: "desc" }, take: 10 }),
   ]);
-  const { blob, ...rest } = item;
+  const { blob, location, imageInfo: _info, ...rest } = item;
   return NextResponse.json(jsonSafe({
-    item: { ...rest, addedBy: addedBy ? addedBy.name || addedBy.email : null },
-    storage: blob ? { source: blob.source.name, sourceId: blob.sourceId } : null,
+    item: { ...rest, addedBy: addedBy ? addedBy.name || addedBy.email : null, hasImageInfo: !!_info },
+    storage: blob
+      ? { kind: "stored", source: blob.source.name, sourceId: blob.sourceId }
+      : location || item.locationId
+        ? { kind: "linked", location: location?.name ?? "(removed location)", locationId: item.locationId, path: item.locationPath, locationEnabled: location?.enabled ?? false }
+        : null,
+    derivedFromItem,
+    jobs: jobs.map(jobSummary),
     trail,
     custody,
     case: { id: kase.id, closed: isClosed(kase) },
@@ -98,10 +107,10 @@ export async function DELETE(req: NextRequest, props: Params) {
   const blocked = await guardDeletion({ caseId: kase.id }, "deleting evidence");
   if (blocked) return blocked;
 
-  const orphanBlob = await withSessionLock(`evidence-blob:${scopeOf(item.organizationId)}:${item.sha256}`, () => prisma.$transaction(async (tx) => {
+  const orphanBlob = await withSessionLock(`evidence-blob:${scopeOf(item.organizationId)}:${item.sha256 ?? item.id}`, () => prisma.$transaction(async (tx) => {
     await logCustody(tx, {
       itemId: item.id, caseId: kase.id, action: "deleted", actor: who.custody,
-      details: { name: item.name, sha256: item.sha256, sizeBytes: item.sizeBytes.toString() },
+      details: { name: item.name, sha256: item.sha256, sizeBytes: item.sizeBytes.toString(), ...(item.storage === "linked" ? { linkedFrom: item.location?.name ?? item.locationId, locationPath: item.locationPath } : {}) },
     });
     await tx.evidenceItem.delete({ where: { id: item.id } });
     if (!item.blobId) return null;

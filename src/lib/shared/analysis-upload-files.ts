@@ -52,7 +52,7 @@ async function sweepDir(dir: string): Promise<number> {
     // Uploads create their row before writing the file, so a file with no row is
     // an orphan; the age check (ctime, which a hardlink updates) is a margin.
     const st = await fs.promises.lstat(file).catch(() => null);
-    if (!st || !st.isFile() || st.ctimeMs > cutoff) continue;
+    if (!st || !(st.isFile() || st.isSymbolicLink()) || st.ctimeMs > cutoff) continue; // symlinks: linked evidence
     await fs.promises.unlink(file).then(() => { removed++; }).catch(() => {});
   }
   return removed;

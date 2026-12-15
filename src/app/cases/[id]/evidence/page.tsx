@@ -8,15 +8,19 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ChevronRight, FileSearch, Cpu, Download, Eye, File as FileIcon, FileArchive, FileText, Folder, FolderInput, FolderPlus,
-  FolderUp, HardDrive, Loader2, Lock, Network, Pencil, ScrollText, ShieldAlert, ShieldCheck, Trash2, Upload, X,
+  FolderUp, HardDrive, Link2, Loader2, Lock, Network, Pencil, RefreshCw, ScrollText, ShieldAlert, ShieldCheck, Trash2, Upload, X,
 } from "lucide-react";
+import { EvidenceJobs } from "@/components/evidence/evidence-jobs";
+import { LocationPicker } from "@/components/evidence/location-picker";
+import { ImageSummary } from "@/components/evidence/image-summary";
 import { cancelUpload, formatBytes, sendFile, sendFolder, sendItem, startUpload, UploadError } from "@/lib/evidence/client-upload";
 import { ALLOWED_EXTENSIONS_BY_OS } from "@/lib/ram-analysis/upload-shared";
 
 type FolderRow = { id: string; name: string; createdAt: string; items: number; folders: number };
 type ItemRow = {
-  id: string; name: string; kind: string; sizeBytes: string; sha256: string; md5: string; sha1: string;
+  id: string; name: string; kind: string; sizeBytes: string; sha256: string | null; md5: string | null; sha1: string | null;
   hashStatus: string; createdAt: string; addedBy: string | null; notes: string | null;
+  storage: string; locationPath: string | null; location: { name: string } | null; derivedFromId: string | null;
 };
 type PendingUpload = { id: string; filename: string; relativePath: string | null; totalBytes: string; receivedBytes: string; expiresAt: string };
 type Listing = {
@@ -47,6 +51,8 @@ function caseNumber(seq: number) { return `CASE-${String(seq).padStart(4, "0")}`
 function HashBadge({ status }: { status: string }) {
   if (status === "verified") return <span className="inline-flex items-center gap-1 text-[11px] text-teal-400"><ShieldCheck className="h-3 w-3" />verified</span>;
   if (status === "mismatch") return <span className="inline-flex items-center gap-1 text-[11px] text-red-400"><ShieldAlert className="h-3 w-3" />hash mismatch</span>;
+  if (status === "pending") return <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500"><Loader2 className="h-3 w-3 animate-spin" />hashing</span>;
+  if (status === "failed") return <span className="inline-flex items-center gap-1 text-[11px] text-red-400"><ShieldAlert className="h-3 w-3" />hashing failed</span>;
   return null;
 }
 
@@ -170,6 +176,9 @@ export default function EvidenceStorePage() {
   }
 
   const [sent, setSent] = useState<{ href: string; label: string; detail?: string } | null>(null);
+  const [picker, setPicker] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [jobsKey, setJobsKey] = useState(0);
 
   async function sendThisFolder() {
     const where = data?.trail.length ? "/" + data.trail.map((t) => t.name).join("/") : "the whole Evidence Store";
@@ -267,6 +276,7 @@ export default function EvidenceStorePage() {
           <div className="flex items-center gap-2">
             <button onClick={sendThisFolder} title="Send the collector output in this folder to Host Artifacts" className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><FileSearch className="h-3.5 w-3.5" /> Send folder to Host Artifacts</button>
             <button onClick={() => setNewFolder("")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><FolderPlus className="h-3.5 w-3.5" /> New folder</button>
+            <button onClick={() => setPicker(true)} title="Link or copy files from a server directory an administrator registered" className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Link2 className="h-3.5 w-3.5" /> Add from location</button>
             <button onClick={() => folderInput.current?.click()} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><FolderUp className="h-3.5 w-3.5" /> Upload folder</button>
             <button onClick={() => fileInput.current?.click()} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-2.5 py-1.5 text-xs text-white hover:bg-teal-500"><Upload className="h-3.5 w-3.5" /> Upload files</button>
           </div>
@@ -282,6 +292,22 @@ export default function EvidenceStorePage() {
           <Link href={sent.href} className="inline-flex items-center gap-1 text-teal-300 hover:text-teal-200">Open <ArrowRight className="h-3 w-3" /></Link>
           <button onClick={() => setSent(null)} className="ml-auto text-teal-500 hover:text-teal-300"><X className="h-3.5 w-3.5" /></button>
         </div>
+      )}
+
+      {notice && (
+        <div className="rounded-md border border-teal-800 bg-teal-950/30 px-3 py-2 text-xs text-teal-200 flex items-center gap-3">
+          <span>{notice}</span>
+          <button onClick={() => setNotice(null)} className="ml-auto text-teal-500 hover:text-teal-300"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
+
+      <EvidenceJobs caseId={caseId} refreshKey={jobsKey} onFinished={load} />
+
+      {picker && (
+        <LocationPicker caseId={caseId} folderId={folderId}
+          folderLabel={data.trail.length ? "/" + data.trail.map((t) => t.name).join("/") : "the Evidence Store's top folder"}
+          onClose={() => setPicker(false)}
+          onAdded={(msg) => { setPicker(false); setNotice(msg); setJobsKey((k) => k + 1); load(); }} />
       )}
 
       {dragging && !closed && (
@@ -396,10 +422,10 @@ export default function EvidenceStorePage() {
               const Icon = KIND_ICON[it.kind] ?? FileIcon;
               return (
                 <tr key={it.id} onClick={() => setSelected(it.id)} className={`cursor-pointer hover:bg-zinc-800/40 ${selected === it.id ? "bg-zinc-800/60" : ""}`}>
-                  <td className="px-4 py-2"><span className="flex items-center gap-2 text-zinc-200"><Icon className="h-4 w-4 text-zinc-500" /><span className="truncate">{it.name}</span><HashBadge status={it.hashStatus} /></span></td>
+                  <td className="px-4 py-2"><span className="flex items-center gap-2 text-zinc-200"><Icon className="h-4 w-4 text-zinc-500" /><span className="truncate">{it.name}</span>{it.storage === "linked" && <span title={`Linked from ${it.location?.name ?? "a removed location"}: ${it.locationPath}`}><Link2 className="h-3 w-3 text-sky-400" /></span>}<HashBadge status={it.hashStatus} /></span></td>
                   <td className="px-4 py-2 text-xs text-zinc-400">{KIND_LABEL[it.kind] ?? it.kind}</td>
                   <td className="px-4 py-2 text-right text-xs text-zinc-400">{formatBytes(it.sizeBytes)}</td>
-                  <td className="px-4 py-2 font-mono text-[11px] text-zinc-500" title={it.sha256}>{it.sha256.slice(0, 16)}…</td>
+                  <td className="px-4 py-2 font-mono text-[11px] text-zinc-500" title={it.sha256 ?? undefined}>{it.sha256 ? `${it.sha256.slice(0, 16)}…` : "—"}</td>
                   <td className="px-4 py-2 text-xs text-zinc-500">{new Date(it.createdAt).toLocaleString()}{it.addedBy ? ` · ${it.addedBy}` : ""}</td>
                   <td className="px-4 py-2 text-right"><a onClick={(e) => e.stopPropagation()} href={`/api/evidence/items/${it.id}/download`} title="Download" className="text-zinc-500 hover:text-zinc-200 inline-block"><Download className="h-3.5 w-3.5" /></a></td>
                 </tr>
@@ -414,7 +440,7 @@ export default function EvidenceStorePage() {
         </table>
       </section>
 
-      {selected && <ItemPanel itemId={selected} caseId={caseId} onClose={() => setSelected(null)} onChanged={load} />}
+      {selected && <ItemPanel itemId={selected} caseId={caseId} onClose={() => setSelected(null)} onChanged={() => { load(); setJobsKey((k) => k + 1); }} />}
     </div>
   );
 }
@@ -423,8 +449,10 @@ export default function EvidenceStorePage() {
 
 type Custody = { id: string; action: string; actorEmail: string | null; actorIp: string | null; details: Record<string, unknown> | null; at: string };
 type ItemDetail = {
-  item: ItemRow & { folderId: string | null; expectedHash: string | null; originalPath: string | null; storage: string };
-  storage: { source: string } | null;
+  item: ItemRow & { folderId: string | null; expectedHash: string | null; originalPath: string | null; storage: string; derivedFrom: { imageName: string; volume: string; volumeLabel: string; path: string; stream: string | null } | null };
+  storage: { kind: "stored"; source: string } | { kind: "linked"; location: string; path: string; locationEnabled: boolean } | null;
+  derivedFromItem: { id: string; name: string } | null;
+  jobs: { id: string; kind: string; status: string; progressText: string | null; error: string | null }[];
   trail: { id: string; name: string }[];
   custody: Custody[];
   case: { closed: boolean };
@@ -433,6 +461,8 @@ type ItemDetail = {
 const ACTION_LABEL: Record<string, string> = {
   added: "Added", hashed: "Hashed", verified: "Hash verified", hash_mismatch: "Hash mismatch", renamed: "Renamed", moved: "Moved",
   notes_changed: "Notes changed", previewed: "Previewed", downloaded: "Downloaded", sent_to_analysis: "Sent to analysis", deleted: "Deleted",
+  collected: "Files collected from the image", previewed_in_image: "Previewed a file inside the image",
+  image_verified: "Image data verified against its stored hash", image_hash_mismatch: "Image data does NOT match its stored hash", image_hashed: "Image data hashed",
 };
 
 function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; caseId: string; onClose: () => void; onChanged: () => void }) {
@@ -450,6 +480,21 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
     setNotes(body.item.notes ?? "");
   }, [itemId, onClose]);
   useEffect(() => { setPreview(null); setFolders(null); load(); }, [load]);
+  // While a linked item is being hashed, follow it.
+  const hashing = d?.item.hashStatus === "pending";
+  useEffect(() => {
+    if (!hashing) return;
+    const t = setInterval(() => { load(); }, 3000);
+    return () => { clearInterval(t); };
+  }, [hashing, load]);
+  useEffect(() => { if (d && !hashing) onChanged(); }, [hashing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function rehash() {
+    const res = await fetch(`/api/evidence/items/${itemId}/hash`, { method: "POST" });
+    if (!res.ok) { alert((await res.json().catch(() => ({}))).error ?? "Could not start hashing."); return; }
+    await load();
+    onChanged();
+  }
 
   async function patch(body: Record<string, unknown>) {
     const res = await fetch(`/api/evidence/items/${itemId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -521,7 +566,9 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
         </>}
       </div>
 
-      {!closed && <SendPanel item={it} />}
+      {!closed && it.sha256 && <SendPanel item={it} />}
+
+      {it.kind === "disk_image" && <ImageSummary itemId={it.id} caseId={caseId} closed={closed} hashed={!!it.sha256} />}
 
       {folders && (
         <div className="rounded-md border border-zinc-800 p-3 space-y-2">
@@ -537,12 +584,33 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
       )}
 
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 text-xs">
-        <dt className="text-zinc-500">SHA-256</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.sha256}</dd>
-        <dt className="text-zinc-500">SHA-1</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.sha1}</dd>
-        <dt className="text-zinc-500">MD5</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.md5}</dd>
+        {it.sha256 ? <>
+          <dt className="text-zinc-500">SHA-256</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.sha256}</dd>
+          <dt className="text-zinc-500">SHA-1</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.sha1}</dd>
+          <dt className="text-zinc-500">MD5</dt><dd className="font-mono text-zinc-300 break-all select-all">{it.md5}</dd>
+        </> : <>
+          <dt className="text-zinc-500">Hashes</dt>
+          <dd className="text-zinc-400">
+            {it.hashStatus === "failed"
+              ? <span className="text-red-400">Hashing failed{d.jobs.find((j) => j.kind === "hash_linked" && j.error)?.error ? `: ${d.jobs.find((j) => j.kind === "hash_linked" && j.error)!.error}` : ""}. {!closed && <button onClick={rehash} className="inline-flex items-center gap-1 text-teal-400 hover:text-teal-300"><RefreshCw className="h-3 w-3" /> Hash again</button>}</span>
+              : <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> Hashing{d.jobs.find((j) => j.kind === "hash_linked" && j.progressText)?.progressText ? ` (${d.jobs.find((j) => j.kind === "hash_linked")!.progressText})` : ""}… It can be previewed and downloaded meanwhile; sending it to an analysis waits for the hash.</span>}
+          </dd>
+        </>}
         {it.expectedHash && <><dt className="text-zinc-500">Expected</dt><dd className="font-mono break-all"><span className="text-zinc-300">{it.expectedHash}</span> <HashBadge status={it.hashStatus} /></dd></>}
         {it.originalPath && <><dt className="text-zinc-500">Uploaded as</dt><dd className="text-zinc-300 break-all">{it.originalPath}</dd></>}
-        <dt className="text-zinc-500">Stored on</dt><dd className="text-zinc-300">{d.storage?.source ?? "—"}</dd>
+        {d.storage?.kind === "linked" ? <>
+          <dt className="text-zinc-500">Linked from</dt>
+          <dd className="text-zinc-300 break-all">{d.storage.location}: {d.storage.path} <span className="text-zinc-500">(read where it is; not copied){!d.storage.locationEnabled ? " — the location is disabled" : ""}</span></dd>
+        </> : <><dt className="text-zinc-500">Stored on</dt><dd className="text-zinc-300">{d.storage?.kind === "stored" ? d.storage.source : "—"}</dd></>}
+        {it.derivedFrom && <>
+          <dt className="text-zinc-500">Collected from</dt>
+          <dd className="text-zinc-300 break-all">
+            {d.derivedFromItem
+              ? <Link href={`/cases/${caseId}/evidence/explore/${d.derivedFromItem.id}?volume=${encodeURIComponent(it.derivedFrom.volume)}&path=${encodeURIComponent(it.derivedFrom.path.split("/").slice(0, -1).join("/") || "/")}`} className="text-teal-400 hover:text-teal-300">{it.derivedFrom.imageName}</Link>
+              : <span>{it.derivedFrom.imageName} <span className="text-zinc-500">(deleted)</span></span>}
+            {" "}· {it.derivedFrom.volumeLabel} · {it.derivedFrom.path}{it.derivedFrom.stream ? `:${it.derivedFrom.stream}` : ""}
+          </dd>
+        </>}
         <dt className="text-zinc-500">Added</dt><dd className="text-zinc-300">{new Date(it.createdAt).toLocaleString()}{it.addedBy ? ` by ${it.addedBy}` : ""}</dd>
       </dl>
 

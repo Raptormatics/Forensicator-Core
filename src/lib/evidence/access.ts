@@ -42,7 +42,7 @@ export function isClosed(kase: EvidenceCase): boolean {
 }
 
 export async function itemFor(actor: AuthActor, itemId: string) {
-  const item = await prisma.evidenceItem.findUnique({ where: { id: itemId }, include: { blob: { include: { source: true } } } }).catch(() => null);
+  const item = await prisma.evidenceItem.findUnique({ where: { id: itemId }, include: { blob: { include: { source: true } }, location: true } }).catch(() => null);
   if (!item) return notFound("Evidence item");
   const kase = await caseFor(actor, item.caseId);
   if (kase instanceof NextResponse) return kase;

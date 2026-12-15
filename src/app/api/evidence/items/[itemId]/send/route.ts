@@ -24,7 +24,7 @@ export async function POST(req: NextRequest, props: Params) {
   const { item, kase } = loaded;
   const closed = await guardCaseOpen({ caseId: kase.id }, "sending evidence to an analysis");
   if (closed) return closed;
-  if (!item.blob) return NextResponse.json({ error: "This item has no stored bytes." }, { status: 400 });
+  if (!item.blob && item.storage !== "linked") return NextResponse.json({ error: "This item has no stored bytes." }, { status: 400 });
 
   const body = await req.json().catch(() => ({}));
   const meta = { hostname: str(body?.hostname), assetName: str(body?.assetName), ipAddress: str(body?.ipAddress), notes: str(body?.notes) };

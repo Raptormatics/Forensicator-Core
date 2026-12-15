@@ -348,3 +348,55 @@ one and will cite store items and image paths as evidence sources.
   file fields (hives, Prefetch, …) still upload directly.
 - **Not done:** an `evidenceItemId` column on the analysis uploads (the link is the custody log
   entry and the upload's notes), collector `-UPLOAD CORE` pushing into the store (phase 4).
+
+## 13. As built (phase 2, 2026-12-16)
+
+- **Evidence locations** (`src/lib/evidence/locations.ts`, Settings > Evidence Storage > Evidence
+  locations, `/api/settings/evidence-locations/**`): name, directory, organizations, note,
+  enabled. Refused: `/`, system directories, the app directory, anything overlapping a storage
+  source. Every access goes through `realpath` and must stay under the location's realpath;
+  symlinks leading out are listed as "other" and can't be opened or linked. The settings page
+  warns when the service user can write to a location.
+- **Link or copy** (`POST /api/cases/[id]/evidence/from-location`): files or folders (structure
+  kept), up to 5,000 files per request. Linked items (`storage: "linked"`, `locationId`,
+  `locationPath`) are read in place, not counted in the quota, hashed by a background job
+  (`hashStatus: pending`, hashes null until done). Copies run as jobs into the store and count
+  against the quota from the moment they are queued. A linked file whose size changed is refused
+  ("no longer the evidence that was linked"). Sending a linked item to an analysis gives it a
+  symlink, and waits until the item is hashed.
+- **Jobs** (`src/lib/evidence/jobs.ts`, `EvidenceJob`): `hash_linked`, `copy_from_location`,
+  `collect`, `verify_image` on the `forensicator-evidence-jobs` queue, worker started from
+  `winartifacts-staged-cleanup-worker.ts` (the overlay replaces `queues.ts`/`worker.ts`). Jobs left
+  running by a restart are marked failed; queued ones are re-queued.
+- **Image reader** `src/lib/evidence/image-read.py`: one process per request (`info`, `list`,
+  `stat`, `read`, `extract`, `hash`), libyal only: pyewf, pyvmdk, pyvhdi, pyqcow, pyvsmbr,
+  pyfsntfs/ext/fat/hfs/apfs, built by `build_libyal` in `deploy/install-winartifacts-deps.sh`
+  (pinned versions and SHA-256s; rebuilt when the pin changes). Measured on the test appliance:
+  about 40 ms per request on a 4-segment E01, 136 ms through the API for a 1,499-entry folder, so
+  no long-running image service was needed (§6.1).
+  - GPT is parsed by the helper: pyvsgpt 20260911 reports each partition's unique GUID as its
+    type, so libvsgpt is not built.
+  - FAT/exFAT times are decoded from the directory entry: libfsfat 20260826 converts FAT dates a
+    month late. FAT12/16/32 times are local time (shown with "(local)"); exFAT times carry
+    their UTC offset.
+  - Segments: E01/E02… (and EAA…), .001/.002…, VMDK extents, found next to the item (same store
+    folder, or same location directory; for linked images that directory is authoritative).
+    Opening a later segment explains to open the first. Differencing VHD/VMDK and QCOW2 with a
+    backing file are refused with a message.
+- **Explorer** `/cases/[id]/evidence/explore/[itemId]?volume=&path=`: partitions (APFS
+  container volumes listed under theirs), folder listing (folders of ≤ 20,000 entries sorted,
+  larger ones paged in file-system order), filter, go to path, details (NTFS MFT record and
+  sequence, attributes, `$FILE_NAME` times, streams; ext/HFS+ mode, owner, inode, link target),
+  hex/text preview of files and streams (custody: first preview of each path per user and day),
+  Collect file, stream or folder (≤ 20,000 files) into `Collected from <image>/<volume>/<path>`
+  with `derivedFromId`/`derivedFrom` on each item and a `collected` event on the image.
+- **Verify image:** reads the whole image data and compares with the stored MD5/SHA-1 (E01), or
+  records the data's hashes; `imageVerify` on the item, custody `image_verified`,
+  `image_hash_mismatch` or `image_hashed`.
+- **Tested** on GPT (NTFS, ext4, FAT32), MBR (FAT16), HFS+ and exFAT volumes as raw, split raw,
+  single and 4-segment E01, VMDK, VHD, VHDX and QCOW2, plus an NTFS VHDX made by Windows
+  (diskpart). **Not tested on a real image:** APFS (no way to create one on Linux), BitLocker
+  (refused with a message; phase 4).
+- **Docker:** the image has no Python or libyal (like Host Artifacts' Python parsers), so the
+  explorer reports that the image reader can't run. Locations in Docker are bind mounts added to
+  the web and worker containers.

@@ -1,0 +1,317 @@
+"use client";
+/**
+ * Disk explorer: browse the partitions and file systems inside a disk image in a case's
+ * Evidence Store, see each file's full metadata, preview it as hex or text, and collect
+ * files or folders into the store (hashed, with where they came from). Read-only: nothing
+ * in the image is ever changed or executed. Closed cases: browse and preview only.
+ * The volume and folder are in the URL (?volume=p2&path=/Users), so back/forward work.
+ */
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import {
+  ArrowLeft, ArrowUp, ChevronRight, Download, Eye, File as FileIcon, Folder, HardDrive, Link2, Loader2, Search, ShieldAlert, ShieldCheck,
+} from "lucide-react";
+import { formatBytes } from "@/lib/evidence/client-upload";
+import { EvidenceJobs } from "@/components/evidence/evidence-jobs";
+import { BytePreview, decodeBase64, type PreviewChunk } from "@/components/evidence/byte-preview";
+import { FORMAT_LABEL, FS_LABEL, volumeName, type ImageInfo, type ImageVerify, type ImageVolume } from "@/components/evidence/image-summary";
+
+type Entry = {
+  name: string; type: "dir" | "file" | "link"; size: number; modified: string | null; created: string | null; accessed: string | null;
+  changed?: string | null; ads?: number; localTime?: boolean;
+};
+type Detail = Entry & {
+  ntfs?: { mftEntry: number; sequence: number; allocated: boolean; attributeFlags: number; streams: { name: string; size: number }[];
+    fileNameTimes: { name: string; namespace: number; created: string | null; modified: string | null; accessed: string | null; changed: string | null }[] };
+  ext?: Record<string, unknown>; hfs?: Record<string, unknown>; apfs?: Record<string, unknown>; fat?: { attributeFlags: number };
+};
+
+const PAGE = 500;
+
+function when(t: string | null | undefined, local?: boolean): string {
+  if (!t) return "";
+  // FAT times are the writing machine's local time with no zone: show them as written.
+  if (local || !t.endsWith("Z")) return t.replace("T", " ").replace(/\.\d+$/, "") + " (local)";
+  return new Date(t).toLocaleString();
+}
+
+const NTFS_FLAGS: [number, string][] = [[0x1, "read-only"], [0x2, "hidden"], [0x4, "system"], [0x20, "archive"], [0x100, "temporary"], [0x200, "sparse"], [0x400, "reparse point"], [0x800, "compressed"], [0x1000, "offline"], [0x2000, "not indexed"], [0x4000, "encrypted"]];
+const flagText = (f: number) => NTFS_FLAGS.filter(([b]) => f & b).map(([, n]) => n).join(", ") || "none";
+
+export default function DiskExplorerPage() {
+  const { id: caseId, itemId } = useParams<{ id: string; itemId: string }>();
+  const search = useSearchParams();
+  const router = useRouter();
+
+  const [image, setImage] = useState<{ item: { name: string; sizeBytes: string; storage: string }; info: ImageInfo; verify: ImageVerify | null; closed: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const volumes = image?.info.volumes ?? [];
+  const firstReadable = volumes.find((v) => v.readable && !v.apfsVolumes)?.id ?? volumes.find((v) => v.apfsVolumes?.length)?.apfsVolumes?.[0]?.id ?? null;
+  const volume = search.get("volume") ?? firstReadable;
+  const path = search.get("path") ?? "/";
+
+  const [listing, setListing] = useState<{ total: number; entries: Entry[]; sorted: boolean } | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [appliedFilter, setAppliedFilter] = useState("");
+  const [goto, setGoto] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [preview, setPreview] = useState<{ chunk: PreviewChunk; stream: string | null } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [jobsKey, setJobsKey] = useState(0);
+
+  useEffect(() => {
+    fetch(`/api/evidence/items/${itemId}/image`).then(async (r) => {
+      const b = await r.json().catch(() => ({}));
+      if (!r.ok) setError(b.error ?? "Could not open the image."); else setImage(b);
+    });
+  }, [itemId]);
+
+  const navigate = useCallback((v: string, p: string) => {
+    router.push(`/cases/${caseId}/evidence/explore/${itemId}?volume=${encodeURIComponent(v)}&path=${encodeURIComponent(p)}`);
+  }, [router, caseId, itemId]);
+
+  const list = useCallback(async (off: number, flt: string) => {
+    if (!volume) return;
+    setLoading(true); setListError(null);
+    const q = new URLSearchParams({ volume, path, offset: String(off), limit: String(PAGE), filter: flt });
+    const res = await fetch(`/api/evidence/items/${itemId}/image/list?${q}`);
+    const body = await res.json().catch(() => ({}));
+    setLoading(false);
+    if (!res.ok) { setListError(body.error ?? "Could not read this folder."); setListing(null); return; }
+    setListing(body); setOffset(off);
+  }, [itemId, volume, path]);
+
+  useEffect(() => { setSelected(null); setDetail(null); setPreview(null); setFilter(""); setAppliedFilter(""); setGoto(path); list(0, ""); }, [list, path]);
+
+  const childPath = (name: string) => (path === "/" ? `/${name}` : `${path}/${name}`);
+
+  async function select(e: Entry) {
+    const p = childPath(e.name);
+    setSelected(p); setDetail(null); setPreview(null);
+    const res = await fetch(`/api/evidence/items/${itemId}/image/entry?volume=${encodeURIComponent(volume!)}&path=${encodeURIComponent(p)}`);
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) setDetail(body.entry); else setNotice(body.error ?? "Could not read the entry.");
+  }
+
+  async function loadPreview(off: number, stream: string | null) {
+    if (!selected) return;
+    const q = new URLSearchParams({ volume: volume!, path: selected, offset: String(off) });
+    if (stream) q.set("stream", stream);
+    const res = await fetch(`/api/evidence/items/${itemId}/image/preview?${q}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setNotice(body.error ?? "Could not read the file."); return; }
+    setPreview({ chunk: { offset: body.offset, size: body.size, bytes: decodeBase64(body.data) }, stream });
+  }
+
+  async function collect(p: string, stream: string | null) {
+    const res = await fetch(`/api/evidence/items/${itemId}/image/collect`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ volume, path: p, stream }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setNotice(body.error ?? "Could not start collecting."); return; }
+    setNotice(`Collecting ${p}${stream ? `:${stream}` : ""} into the Evidence Store, under "Collected from ${image?.item.name}".`);
+    setJobsKey((k) => k + 1);
+  }
+
+  if (error) return <div className="p-6 space-y-3"><BackLink caseId={caseId} /><p className="text-sm text-red-400">{error}</p></div>;
+  if (!image) return <div className="p-6 text-sm text-zinc-500 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Opening the image…</div>;
+
+  const closed = image.closed;
+  const crumbs = path.split("/").filter(Boolean);
+  const vol: ImageVolume | undefined = volumes.find((v) => v.id === volume?.split(".")[0]);
+  const fsName = vol ? (vol.fsDetail ?? FS_LABEL[vol.fs ?? ""] ?? vol.fs ?? "") : "";
+
+  return (
+    <div className="p-6 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <BackLink caseId={caseId} />
+          <h1 className="text-lg font-semibold text-zinc-100 mt-1 flex items-center gap-2"><HardDrive className="h-5 w-5 text-zinc-500" /> {image.item.name}</h1>
+          <p className="text-xs text-zinc-500 mt-0.5">
+            {FORMAT_LABEL[image.info.format] ?? image.info.format} · {formatBytes(image.info.mediaSize)} disk
+            {image.item.storage === "linked" && <span className="inline-flex items-center gap-1 ml-1"> · <Link2 className="h-3 w-3 text-sky-400" /> read from its evidence location</span>}
+            {" "}· read-only: nothing in the image is changed
+          </p>
+        </div>
+        {image.verify?.status === "verified" && <span className="flex items-center gap-1.5 text-xs text-teal-400"><ShieldCheck className="h-4 w-4" /> Image verified against its stored hash</span>}
+        {image.verify?.status === "mismatch" && <span className="flex items-center gap-1.5 text-xs text-red-400"><ShieldAlert className="h-4 w-4" /> Image data does not match its stored hash</span>}
+      </div>
+
+      {notice && <div className="rounded-md border border-teal-800 bg-teal-950/30 px-3 py-2 text-xs text-teal-200 flex justify-between"><span>{notice}</span><button onClick={() => setNotice(null)} className="text-teal-500">×</button></div>}
+      <EvidenceJobs caseId={caseId} refreshKey={jobsKey} />
+
+      <div className="grid grid-cols-[230px_1fr] gap-4">
+        {/* Volumes */}
+        <nav className="space-y-1">
+          <p className="text-[11px] uppercase tracking-wide text-zinc-500 mb-1">{image.info.partitionScheme === "none" ? "Volume" : `Partitions (${image.info.partitionScheme.toUpperCase()})`}</p>
+          {volumes.map((v) => (
+            <div key={v.id}>
+              <button disabled={!v.readable || !!v.apfsVolumes} onClick={() => navigate(v.id, "/")} title={v.error ?? v.type ?? undefined}
+                className={`w-full text-left rounded px-2 py-1.5 text-xs ${volume === v.id ? "bg-zinc-800 text-zinc-100" : v.readable ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-600 cursor-not-allowed"}`}>
+                <div>{volumeName(v)}</div>
+                <div className="text-[11px] text-zinc-500">{v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
+                {v.error && <div className="text-[11px] text-amber-500">{v.error}</div>}
+              </button>
+              {v.apfsVolumes?.map((a) => (
+                <button key={a.id} disabled={a.locked} onClick={() => navigate(a.id, "/")}
+                  className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === a.id ? "bg-zinc-800 text-zinc-100" : a.locked ? "text-zinc-600" : "text-zinc-300 hover:bg-zinc-900"}`}>
+                  {a.name}{a.locked ? " (encrypted)" : ""}
+                </button>
+              ))}
+            </div>
+          ))}
+          {!firstReadable && <p className="text-xs text-zinc-500 px-2">No file system in this image can be read.</p>}
+        </nav>
+
+        {/* Folder */}
+        <section className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <button disabled={path === "/"} onClick={() => navigate(volume!, "/" + crumbs.slice(0, -1).join("/"))} className="text-zinc-400 hover:text-zinc-100 disabled:text-zinc-700" title="Up"><ArrowUp className="h-4 w-4" /></button>
+            <button onClick={() => navigate(volume!, "/")} className="text-zinc-400 hover:text-zinc-100">{fsName || "root"}</button>
+            {crumbs.map((c, i) => (
+              <span key={i} className="flex items-center gap-1">
+                <ChevronRight className="h-3.5 w-3.5 text-zinc-600" />
+                <button onClick={() => navigate(volume!, "/" + crumbs.slice(0, i + 1).join("/"))} className={i === crumbs.length - 1 ? "text-zinc-100 font-medium" : "text-zinc-400 hover:text-zinc-100"}>{c}</button>
+              </span>
+            ))}
+            <div className="ml-auto flex items-center gap-2">
+              <form onSubmit={(e) => { e.preventDefault(); const p = "/" + goto.replace(/\\/g, "/").split("/").filter(Boolean).join("/"); navigate(volume!, p); }}>
+                <input value={goto} onChange={(e) => setGoto(e.target.value)} placeholder="Go to path" className="w-56 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200" />
+              </form>
+              <form onSubmit={(e) => { e.preventDefault(); setAppliedFilter(filter); list(0, filter); }} className="flex items-center gap-1">
+                <Search className="h-3.5 w-3.5 text-zinc-500" />
+                <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by name" className="w-40 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200" />
+              </form>
+              {!closed && path !== "/" && <button onClick={() => collect(path, null)} className="rounded-md border border-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-600" title="Copy this folder and everything under it into the Evidence Store">Collect this folder</button>}
+            </div>
+          </div>
+
+          {listError && <p className="text-xs text-red-400">{listError}</p>}
+          <div className="rounded-lg border border-zinc-800 overflow-hidden">
+            <table className="w-full text-xs">
+              <thead className="bg-zinc-900/60 text-zinc-500">
+                <tr><th className="px-3 py-2 text-left font-normal">Name</th><th className="px-3 py-2 text-right font-normal">Size</th><th className="px-3 py-2 text-left font-normal">Modified</th><th className="px-3 py-2 text-left font-normal">Created</th><th className="px-3 py-2 text-left font-normal">Accessed</th><th className="px-3 py-2 text-left font-normal">Changed</th></tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-900">
+                {loading && !listing && <tr><td colSpan={6} className="px-3 py-6 text-center text-zinc-500"><Loader2 className="inline h-4 w-4 animate-spin" /></td></tr>}
+                {listing?.entries.map((e) => {
+                  const p = childPath(e.name);
+                  return (
+                    <tr key={e.name} onClick={() => select(e)} onDoubleClick={() => e.type === "dir" && navigate(volume!, p)}
+                      className={`cursor-pointer ${selected === p ? "bg-zinc-800/70" : "hover:bg-zinc-900"}`}>
+                      <td className="px-3 py-1.5">
+                        {e.type === "dir"
+                          ? <button onClick={(ev) => { ev.stopPropagation(); navigate(volume!, p); }} className="flex items-center gap-2 text-zinc-200 hover:text-white"><Folder className="h-3.5 w-3.5 text-amber-400" />{e.name}</button>
+                          : <span className="flex items-center gap-2 text-zinc-300">{e.type === "link" ? <Link2 className="h-3.5 w-3.5 text-sky-400" /> : <FileIcon className="h-3.5 w-3.5 text-zinc-500" />}{e.name}{e.ads ? <span className="text-[10px] text-amber-400" title="Alternate data streams">+{e.ads} ADS</span> : null}</span>}
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-zinc-400">{e.type === "dir" ? "" : formatBytes(e.size)}</td>
+                      <td className="px-3 py-1.5 text-zinc-400 whitespace-nowrap">{when(e.modified, e.localTime)}</td>
+                      <td className="px-3 py-1.5 text-zinc-500 whitespace-nowrap">{when(e.created, e.localTime)}</td>
+                      <td className="px-3 py-1.5 text-zinc-500 whitespace-nowrap">{when(e.accessed, e.localTime)}</td>
+                      <td className="px-3 py-1.5 text-zinc-500 whitespace-nowrap">{when(e.changed)}</td>
+                    </tr>
+                  );
+                })}
+                {listing && listing.entries.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-center text-zinc-500">{appliedFilter ? "Nothing matches the filter." : "This folder is empty."}</td></tr>}
+              </tbody>
+            </table>
+            {listing && listing.total > PAGE && (
+              <div className="flex items-center justify-between px-3 py-2 text-xs text-zinc-500 border-t border-zinc-800">
+                <button disabled={offset === 0} onClick={() => list(Math.max(0, offset - PAGE), appliedFilter)} className="disabled:text-zinc-700">‹ Prev</button>
+                <span>{offset + 1}–{offset + listing.entries.length} of {listing.total.toLocaleString()}{listing.sorted ? "" : " (in the file system's order)"}</span>
+                <button disabled={offset + listing.entries.length >= listing.total} onClick={() => list(offset + PAGE, appliedFilter)} className="disabled:text-zinc-700">Next ›</button>
+              </div>
+            )}
+          </div>
+
+          {/* Details */}
+          {selected && (
+            <div className="rounded-lg border border-zinc-800 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-sm text-zinc-100 break-all">{selected}</p>
+                {detail && detail.type !== "link" && (
+                  <div className="flex gap-2 shrink-0">
+                    {detail.type === "file" && <button onClick={() => loadPreview(0, null)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-600"><Eye className="h-3.5 w-3.5" /> Preview</button>}
+                    {!closed && <button onClick={() => collect(selected, null)} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-2.5 py-1 text-xs text-white hover:bg-teal-500"><Download className="h-3.5 w-3.5" /> Collect{detail.type === "dir" ? " folder" : ""}</button>}
+                  </div>
+                )}
+              </div>
+              {!detail ? <p className="text-xs text-zinc-500"><Loader2 className="inline h-3.5 w-3.5 animate-spin" /></p> : <DetailView d={detail} closed={closed} onPreviewStream={(s) => loadPreview(0, s)} onCollectStream={(s) => collect(selected, s)} />}
+              {preview && <BytePreview chunk={preview.chunk} onPage={(o) => loadPreview(o, preview.stream)} onClose={() => setPreview(null)} />}
+              {!closed && <p className="text-[11px] text-zinc-500">Collect copies the file into the Evidence Store, hashes it, and records the image, partition and path it came from. To download a file from the image, collect it first, then download it from the store.</p>}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function BackLink({ caseId }: { caseId: string }) {
+  return <Link href={`/cases/${caseId}/evidence`} className="text-xs text-zinc-500 hover:text-zinc-300 inline-flex items-center gap-1"><ArrowLeft className="h-3 w-3" /> Evidence Store</Link>;
+}
+
+function Row({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
+  if (value === null || value === undefined || value === "") return null;
+  return <><dt className="text-zinc-500">{label}</dt><dd className={`text-zinc-300 break-all ${mono ? "font-mono" : ""}`}>{value}</dd></>;
+}
+
+function DetailView({ d, closed, onPreviewStream, onCollectStream }: { d: Detail; closed: boolean; onPreviewStream: (s: string) => void; onCollectStream: (s: string) => void }) {
+  const unix = d.ext ?? d.hfs ?? d.apfs;
+  return (
+    <div className="space-y-3">
+      <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1 text-xs">
+        <Row label="Type" value={d.type === "dir" ? "Folder" : d.type === "link" ? "Symbolic link" : "File"} />
+        {d.type !== "dir" && <Row label="Size" value={`${formatBytes(d.size)} (${d.size.toLocaleString()} bytes)`} />}
+        <Row label="Modified" value={when(d.modified, d.localTime)} />
+        <Row label="Created" value={when(d.created, d.localTime)} />
+        <Row label="Accessed" value={when(d.accessed, d.localTime)} />
+        <Row label="Changed (metadata)" value={when(d.changed)} />
+        {d.ntfs && <>
+          <Row label="MFT record" value={`${d.ntfs.mftEntry} (sequence ${d.ntfs.sequence})`} mono />
+          <Row label="Allocated" value={d.ntfs.allocated ? "yes" : "no (deleted)"} />
+          <Row label="Attributes" value={flagText(d.ntfs.attributeFlags)} />
+        </>}
+        {d.fat && <Row label="Attributes" value={`0x${d.fat.attributeFlags.toString(16)}`} mono />}
+        {unix && <>
+          <Row label="Mode" value={unix.modeText as string} mono />
+          <Row label="Owner / group" value={unix.uid !== undefined ? `${unix.uid} / ${unix.gid}` : null} mono />
+          <Row label="Inode / ID" value={(unix.inode ?? unix.id) as number} mono />
+          <Row label="Links" value={unix.links as number} />
+          <Row label="Link target" value={unix.linkTarget as string} mono />
+          <Row label="Added (HFS+)" value={when(unix.added as string | null)} />
+          <Row label="Deleted (ext)" value={when(unix.deleted as string | null)} />
+        </>}
+      </dl>
+      {d.localTime && <p className="text-[11px] text-zinc-500">FAT stores local time with no time zone: times are shown as written, in the clock of the machine that wrote them.</p>}
+      {d.ntfs && d.ntfs.fileNameTimes.length > 0 && (
+        <div>
+          <p className="text-xs text-zinc-400 mb-1">$FILE_NAME times <span className="text-zinc-500">(set by Windows when the name is created or moved; compare with the times above to spot timestomping)</span></p>
+          <table className="w-full text-[11px]">
+            <thead className="text-zinc-500"><tr><th className="text-left font-normal">Name</th><th className="text-left font-normal">Created</th><th className="text-left font-normal">Modified</th><th className="text-left font-normal">Accessed</th><th className="text-left font-normal">Changed</th></tr></thead>
+            <tbody>{d.ntfs.fileNameTimes.map((f, i) => (
+              <tr key={i} className="text-zinc-300"><td>{f.name}{f.namespace === 2 ? " (8.3)" : ""}</td><td>{when(f.created)}</td><td>{when(f.modified)}</td><td>{when(f.accessed)}</td><td>{when(f.changed)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      {d.ntfs && d.ntfs.streams.length > 0 && (
+        <div>
+          <p className="text-xs text-zinc-400 mb-1">Alternate data streams</p>
+          <ul className="text-xs space-y-1">{d.ntfs.streams.map((s) => (
+            <li key={s.name} className="flex items-center gap-3 text-zinc-300">
+              <span className="font-mono">{s.name}</span><span className="text-zinc-500">{formatBytes(s.size)}</span>
+              <button onClick={() => onPreviewStream(s.name)} className="text-teal-400 hover:text-teal-300">Preview</button>
+              {!closed && <button onClick={() => onCollectStream(s.name)} className="text-teal-400 hover:text-teal-300">Collect</button>}
+            </li>
+          ))}</ul>
+        </div>
+      )}
+    </div>
+  );
+}
