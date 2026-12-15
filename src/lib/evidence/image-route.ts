@@ -18,9 +18,9 @@ export function imageErrorResponse(e: unknown): NextResponse {
   throw e;
 }
 
-/** "p1", "whole", an APFS volume "p2.v0", or a shadow copy "p2.s1". */
+/** "p1", "whole", an APFS volume "p2.v0", a shadow copy "p2.s1", an LVM logical volume "p3.l0". */
 export function volumeParam(raw: string | null): string | null {
-  return raw && /^(whole|p\d{1,3}(\.[vs]\d{1,3})?)$/.test(raw) ? raw : null;
+  return raw && /^(whole|p\d{1,3}(\.[vsl]\d{1,3})?)$/.test(raw) ? raw : null;
 }
 
 /** "/Users/alice": absolute, "/" separated, no "." or "..". */
@@ -30,4 +30,20 @@ export function imagePathParam(raw: string | null): string | null {
   const parts = p.split("/").filter(Boolean);
   if (parts.some((x) => x === "." || x === "..")) return null;
   return "/" + parts.join("/");
+}
+
+/** The volume entry for an id anywhere in info: a partition, or an APFS volume, shadow copy
+ *  or LVM logical volume below one. */
+export type InfoVolume = {
+  id: string; fs?: string | null; label?: string | null; name?: string; os?: string | null; windows?: boolean; locked?: boolean;
+  shadowCopies?: InfoVolume[]; logicalVolumes?: InfoVolume[]; apfsVolumes?: InfoVolume[]; bitlocker?: { locked: boolean } | null;
+};
+export function findVolume(volumes: InfoVolume[], id: string): { volume: InfoVolume; parent: InfoVolume | null } | null {
+  for (const v of volumes) {
+    if (v.id === id) return { volume: v, parent: null };
+    for (const sub of [...(v.shadowCopies ?? []), ...(v.logicalVolumes ?? []), ...(v.apfsVolumes ?? [])]) {
+      if (sub.id === id) return { volume: sub, parent: v };
+    }
+  }
+  return null;
 }

@@ -15,7 +15,8 @@ export const dynamic = "force-dynamic";
 /** E02…, EAB…, .002… are later segments of an image listed under its first file. */
 const LATER_SEGMENT = /\.((E|Ex|L|Lx|S)(0[2-9]|[1-9]\d|[A-Z][B-Z]|[B-Z][A-Z])|0(0[2-9]|[1-9]\d)|[1-9]\d\d)$/i;
 
-type Volume = { fs?: string | null; windows?: boolean; shadowCopies?: unknown[] };
+type Volume = { fs?: string | null; os?: string | null; windows?: boolean; shadowCopies?: unknown[]; logicalVolumes?: Volume[]; apfsVolumes?: Volume[] };
+const nested = (vs: Volume[]): Volume[] => vs.flatMap((v) => [v, ...(v.logicalVolumes ?? []), ...(v.apfsVolumes ?? [])]);
 
 export async function GET(req: NextRequest) {
   try {
@@ -45,8 +46,9 @@ export async function GET(req: NextRequest) {
         format: info?.format ?? null,
         mediaSize: info?.mediaSize ?? null,
         segments: info?.segmentNames?.length ?? null,
-        fileSystems: [...new Set((info?.volumes ?? []).map((v) => v.fs).filter(Boolean))],
+        fileSystems: [...new Set(nested(info?.volumes ?? []).map((v) => v.fs).filter((f) => f && f !== "lvm"))],
         windows: (info?.volumes ?? []).some((v) => v.windows),
+        oses: [...new Set(nested(info?.volumes ?? []).map((v) => v.os ?? (v.windows ? "windows" : null)).filter(Boolean))],
         shadowCopies: (info?.volumes ?? []).reduce((n, v) => n + (v.shadowCopies?.length ?? 0), 0),
         verify: (imageVerify as { status?: string } | null)?.status ?? null,
         lastAnalysis: (() => { const a = mine.find((j) => j.kind === "analyse_image"); return a ? jobSummary(a) : null; })(),

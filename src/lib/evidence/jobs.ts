@@ -5,6 +5,9 @@
  *   copy_from_location  copy a file from an evidence location into the case's store
  *   collect             copy a file or folder out of a disk image into the case's store
  *   verify_image        read a whole disk image and compare with the hash stored in it
+ *   store_files         file what a collector sent with an upload token (investigation ZIP,
+ *                       host artifacts) into the case's store, linked to the copies the analyses
+ *                       already have when on the same file system
  *   analyse_image       copy a Windows volume's artifacts out of a disk image (the collector's
  *                       -WINARTIFACTS set, src/lib/evidence/profiles/windows.json) into the
  *                       store, then send them to Host Artifacts and the event logs to Log Analysis
@@ -37,6 +40,11 @@ let queue: Queue | null = null;
 function getQueue(): Queue {
   if (!queue) queue = new Queue(QUEUE, { connection: getRedisConnection() });
   return queue;
+}
+
+/** The evidence queue's Redis client (BullMQ's own ioredis), for small shared state. */
+export async function evidenceRedis() {
+  return getQueue().client;
 }
 
 export type JobActor = CustodyActor & { id: string };
@@ -141,7 +149,7 @@ async function runCopy(job: EvidenceJob, actor: JobActor) {
 // ── collect ──────────────────────────────────────────────────────────────────
 
 async function runCollect(job: EvidenceJob, actor: JobActor) {
-  const p = job.params as { volume: string; volumeLabel: string; path: string; stream?: string | null; isFolder: boolean };
+  const p = job.params as { volume: string; volumeLabel: string; path: string; stream?: string | null; isFolder: boolean; mft?: number };
   const image = await prisma.evidenceItem.findUnique({ where: { id: job.itemId! }, include: { blob: { include: { source: true } }, location: true } });
   if (!image) throw new JobFailure("The disk image was deleted.");
   const req = await imageRequestFor(image);
@@ -165,7 +173,7 @@ async function runCollect(job: EvidenceJob, actor: JobActor) {
 
   try {
     await runImageRead(
-      { cmd: "extract", image: req, volume: p.volume, path: p.path, stream: p.stream ?? null, out: work, maxFiles: COLLECT_MAX_FILES },
+      { cmd: "extract", image: req, volume: p.volume, path: p.path, stream: p.stream ?? null, out: work, maxFiles: COLLECT_MAX_FILES, ...(p.mft !== undefined ? { mft: p.mft } : {}) },
       {
         onLine: async (line) => {
           if (failure) return;
@@ -190,7 +198,7 @@ async function runCollect(job: EvidenceJob, actor: JobActor) {
                 hashes: { sha256: f.sha256, sha1: f.sha1, md5: f.md5 },
                 caseId: job.caseId, organizationId: job.organizationId, folderId, filename: name,
                 originalPath: `${p.volumeLabel}/${inside}${p.stream ? `:${p.stream}` : ""}`, addedById: actor.id, actor,
-                addedDetails: { via: "collected from disk image", image: image.name, imageItemId: image.id, imageSha256: image.sha256, volume: p.volume, path: "/" + inside, stream: p.stream ?? null },
+                addedDetails: { via: p.mft !== undefined ? "recovered deleted file from disk image" : "collected from disk image", image: image.name, imageItemId: image.id, imageSha256: image.sha256, volume: p.volume, path: "/" + inside, stream: p.stream ?? null, ...(p.mft !== undefined ? { mftRecord: p.mft } : {}) },
                 derivedFromId: image.id,
                 derivedFrom: { imageName: image.name, imageSha256: image.sha256, volume: p.volume, volumeLabel: p.volumeLabel, path: "/" + inside, stream: p.stream ?? null },
               });
@@ -250,28 +258,32 @@ type ProfileRule = { label: string; src: string; dest: string; stream?: string; 
 type ShadowCopy = { id: string; index: number; created: string | null };
 type AnalyseVolume = { id: string; label?: string | null; fs?: string | null; windows?: boolean; shadowCopies?: ShadowCopy[] };
 
-export function windowsProfile(): ProfileRule[] {
-  const file = path.join(process.cwd(), "src", "lib", "evidence", "profiles", "windows.json");
+export type AnalyseOs = "windows" | "linux" | "macos";
+
+/** The rules for an OS: src/lib/evidence/profiles/<os>.json, mirroring that OS's collector. */
+export function profileRules(os: AnalyseOs): ProfileRule[] {
+  const file = path.join(process.cwd(), "src", "lib", "evidence", "profiles", `${os}.json`);
   return (JSON.parse(fs.readFileSync(file, "utf8")) as { rules: ProfileRule[] }).rules;
 }
 
 const HIVE_RULE = "Windows/System32/config/(?P<f>SYSTEM|SOFTWARE|SECURITY|SAM|DEFAULT)(?P<s>|\\.LOG1|\\.LOG2)";
 
 async function runAnalyse(job: EvidenceJob, actor: JobActor) {
-  const p = job.params as { volume: string; volumeLabel: string; includeShadowHives: boolean; hostname: string | null; folderName: string };
+  const p = job.params as { volume: string; volumeLabel: string; includeShadowHives: boolean; hostname: string | null; folderName: string; os?: AnalyseOs };
+  const os: AnalyseOs = p.os ?? "windows";
   const image = await prisma.evidenceItem.findUnique({ where: { id: job.itemId! }, include: { blob: { include: { source: true } }, location: true } });
   if (!image) throw new JobFailure("The disk image was deleted.");
   const req = await imageRequestFor(image);
   const info = await imageInfo(image);
-  const vol = (info.volumes as AnalyseVolume[]).find((v) => v.id === p.volume);
+  const vol = (info.volumes as AnalyseVolume[]).find((v) => v.id === p.volume.split(".")[0]);
   if (!vol) throw new JobFailure(`No volume ${p.volume} in the image.`);
   const scope = scopeOf(job.organizationId);
   const kase = { id: job.caseId, organizationId: job.organizationId };
 
   // What to extract: the live volume with the Windows profile, and optionally the machine
   // hives of each shadow copy, as historical hives the registry parsers already take.
-  const passes: { volume: string; rules: ProfileRule[]; what: string }[] = [{ volume: p.volume, rules: windowsProfile(), what: "live volume" }];
-  if (p.includeShadowHives) {
+  const passes: { volume: string; rules: ProfileRule[]; what: string }[] = [{ volume: p.volume, rules: profileRules(os), what: "live volume" }];
+  if (p.includeShadowHives && os === "windows") {
     for (const sc of vol.shadowCopies ?? []) {
       const when = (sc.created ?? "").replace(/[-:]/g, "").replace("T", "_").slice(0, 13) || `n${sc.index}`;
       passes.push({
@@ -350,7 +362,8 @@ async function runAnalyse(job: EvidenceJob, actor: JobActor) {
   // Host Artifacts: the WindowsArtifacts folder, through the collector-folder intake.
   const notes = `Extracted from disk image ${image.name} (${p.volumeLabel}) by Analyse image. Evidence Store folder: /${p.folderName}`;
   const host = await sendFolderToHostArtifacts(kase, { id: baseFolderId!, name: p.folderName }, actor, { hostname: p.hostname, notes });
-  // Event logs: one Log Analysis upload each.
+  // Windows event logs: one Log Analysis upload each. (Linux and macOS logs went to Log
+  // Analysis with the folder send above, as from the collector's upload page.)
   const evtx = created.filter((c) => c.rel.startsWith("EVTX/"));
   const logs: { name: string; uploadId?: string; error?: string }[] = [];
   for (const e of evtx) {
@@ -377,6 +390,59 @@ async function runAnalyse(job: EvidenceJob, actor: JobActor) {
   if (!host.ok) throw new JobFailure(`The artifacts were extracted into /${p.folderName}, but Host Artifacts refused them: ${host.error}`);
 }
 
+// ── store_files ──────────────────────────────────────────────────────────────
+
+/** One file for store_files: an existing file (linked, or copied across file systems; with
+ *  `move`, renamed into the store), or text. `rel` is its path under the base folders. */
+export type StoreFileEntry = { rel: string; path?: string; move?: boolean; text?: string };
+
+async function runStoreFiles(job: EvidenceJob, actor: JobActor) {
+  const p = job.params as { entries: StoreFileEntry[]; baseFolders: string[]; via: string; details?: Record<string, unknown> };
+  const scope = scopeOf(job.organizationId);
+  const over = await quotaProblem(scope, BigInt(0));
+  if (over) throw new JobFailure(over);
+  const chosen = await chooseSource(scope, job.totalBytes);
+  if (!chosen.source) throw new JobFailure(chosen.reason);
+  const staging = path.join(chosen.source.path, "staging");
+  await fs.promises.mkdir(staging, { recursive: true });
+  const base = await ensureFolders(job.caseId, null, p.baseFolders, actor.id);
+  const tick = progress(job.id);
+  const created: string[] = [];
+  const failed: { rel: string; error: string }[] = [];
+  let done = 0;
+  for (const [n, e] of p.entries.entries()) {
+    const tmp = path.join(staging, `job-${job.id}-${n}.partial`);
+    try {
+      await fs.promises.unlink(tmp).catch(() => {});
+      if (e.text !== undefined) {
+        await fs.promises.writeFile(tmp, e.text, { mode: 0o640 });
+      } else if (e.move) {
+        await fs.promises.rename(e.path!, tmp).catch(async () => { await fs.promises.copyFile(e.path!, tmp); await fs.promises.unlink(e.path!); });
+      } else {
+        // A second name for the analysis's own file: no extra space when on the same file system.
+        await fs.promises.link(e.path!, tmp).catch(() => fs.promises.copyFile(e.path!, tmp));
+      }
+      const h = await hashFile(tmp, async () => {});
+      const parts = e.rel.split("/").filter(Boolean);
+      const folderId = await ensureFolders(job.caseId, base, parts.slice(0, -1), actor.id);
+      const item = await finalizeStoredItem({
+        source: chosen.source, staging: tmp, sizeBytes: BigInt(h.bytes), hashes: h,
+        caseId: job.caseId, organizationId: job.organizationId, folderId, filename: parts[parts.length - 1],
+        originalPath: e.rel, addedById: actor.id, actor,
+        addedDetails: { via: p.via, ...(p.details ?? {}), path: e.rel },
+      });
+      created.push(item.id);
+      done += h.bytes;
+      await tick(done);
+    } catch (err) {
+      await fs.promises.unlink(tmp).catch(() => {});
+      failed.push({ rel: e.rel, error: (err as Error).message });
+    }
+  }
+  await prisma.evidenceJob.update({ where: { id: job.id }, data: { resultItemIds: created, result: { stored: created.length, failed: failed.slice(0, 100) } as Prisma.InputJsonValue } });
+  if (created.length === 0 && failed.length) throw new JobFailure(`No file could be stored: ${failed[0].rel}: ${failed[0].error}`);
+}
+
 // ── Worker ───────────────────────────────────────────────────────────────────
 
 async function processJob(bull: Job<{ jobId: string }>) {
@@ -390,6 +456,7 @@ async function processJob(bull: Job<{ jobId: string }>) {
     else if (job.kind === "collect") await runCollect(job, actor);
     else if (job.kind === "verify_image") await runVerify(job, actor);
     else if (job.kind === "analyse_image") await runAnalyse(job, actor);
+    else if (job.kind === "store_files") await runStoreFiles(job, actor);
     else throw new JobFailure(`Unknown job kind ${job.kind}`);
     const fresh = await prisma.evidenceJob.findUnique({ where: { id: job.id }, select: { totalBytes: true } });
     await prisma.evidenceJob.update({ where: { id: job.id }, data: { status: "done", doneBytes: fresh?.totalBytes ?? BigInt(0), finishedAt: new Date() } });

@@ -1,0 +1,422 @@
+{
+ "name": "macos",
+ "description": "What the macOS collector's -A run copies (macos_artifacts.sh), read from an offline macOS volume (the Data volume on APFS), into MacArtifacts/Files/<path as seen on the running Mac>: /private/etc and /private/var as /etc and /var. Logs go to Log Analysis. scripts/check-evidence-profiles.ts checks every destination.",
+ "detect": "Users",
+ "rules": [
+  {
+   "label": "System configuration",
+   "src": "System/Library/CoreServices/SystemVersion\\.plist",
+   "dest": "MacArtifacts/Files/System/Library/CoreServices/SystemVersion.plist"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/hosts",
+   "dest": "MacArtifacts/Files/etc/hosts"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/resolv\\.conf",
+   "dest": "MacArtifacts/Files/etc/resolv.conf"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/paths",
+   "dest": "MacArtifacts/Files/etc/paths"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/auto_master",
+   "dest": "MacArtifacts/Files/etc/auto_master"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/ssh/sshd_config",
+   "dest": "MacArtifacts/Files/etc/ssh/sshd_config"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/ssh/ssh_config",
+   "dest": "MacArtifacts/Files/etc/ssh/ssh_config"
+  },
+  {
+   "label": "System configuration",
+   "src": "private/etc/sudoers",
+   "dest": "MacArtifacts/Files/etc/sudoers"
+  },
+  {
+   "label": "System configuration",
+   "src": "Library/Preferences/com\\.apple\\.loginwindow\\.plist",
+   "dest": "MacArtifacts/Files/Library/Preferences/com.apple.loginwindow.plist"
+  },
+  {
+   "label": "System configuration",
+   "src": "Library/Preferences/com\\.apple\\.alf\\.plist",
+   "dest": "MacArtifacts/Files/Library/Preferences/com.apple.alf.plist"
+  },
+  {
+   "label": "System configuration",
+   "src": "Library/Receipts/InstallHistory\\.plist",
+   "dest": "MacArtifacts/Files/Library/Receipts/InstallHistory.plist"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/paths\\.d/**",
+   "dest": "MacArtifacts/Files/etc/paths.d/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/resolver/**",
+   "dest": "MacArtifacts/Files/etc/resolver/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/ssh/sshd_config\\.d/**",
+   "dest": "MacArtifacts/Files/etc/ssh/sshd_config.d/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/var/db/dslocal/nodes/Default/users/**",
+   "dest": "MacArtifacts/Files/var/db/dslocal/nodes/Default/users/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/var/db/dslocal/nodes/Default/groups/**",
+   "dest": "MacArtifacts/Files/var/db/dslocal/nodes/Default/groups/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/sudoers\\.d/**",
+   "dest": "MacArtifacts/Files/etc/sudoers.d/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/pam\\.d/**",
+   "dest": "MacArtifacts/Files/etc/pam.d/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "Library/LaunchDaemons/**",
+   "dest": "MacArtifacts/Files/Library/LaunchDaemons/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "Library/LaunchAgents/**",
+   "dest": "MacArtifacts/Files/Library/LaunchAgents/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "Library/StartupItems/**",
+   "dest": "MacArtifacts/Files/Library/StartupItems/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/periodic/**",
+   "dest": "MacArtifacts/Files/etc/periodic/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/etc/emond\\.d/**",
+   "dest": "MacArtifacts/Files/etc/emond.d/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/var/at/tabs/**",
+   "dest": "MacArtifacts/Files/var/at/tabs/{rest}"
+  },
+  {
+   "label": "Accounts, persistence and configuration",
+   "src": "private/var/at/jobs/**",
+   "dest": "MacArtifacts/Files/var/at/jobs/{rest}"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/daily\\.local",
+   "dest": "MacArtifacts/Files/etc/daily.local"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/weekly\\.local",
+   "dest": "MacArtifacts/Files/etc/weekly.local"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/monthly\\.local",
+   "dest": "MacArtifacts/Files/etc/monthly.local"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/rc\\.common",
+   "dest": "MacArtifacts/Files/etc/rc.common"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/rc\\.local",
+   "dest": "MacArtifacts/Files/etc/rc.local"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/launchd\\.conf",
+   "dest": "MacArtifacts/Files/etc/launchd.conf"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/crontab",
+   "dest": "MacArtifacts/Files/etc/crontab"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/profile",
+   "dest": "MacArtifacts/Files/etc/profile"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/bashrc",
+   "dest": "MacArtifacts/Files/etc/bashrc"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/zshenv",
+   "dest": "MacArtifacts/Files/etc/zshenv"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/zprofile",
+   "dest": "MacArtifacts/Files/etc/zprofile"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/zshrc",
+   "dest": "MacArtifacts/Files/etc/zshrc"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/zlogin",
+   "dest": "MacArtifacts/Files/etc/zlogin"
+  },
+  {
+   "label": "Startup configuration",
+   "src": "private/etc/zlogout",
+   "dest": "MacArtifacts/Files/etc/zlogout"
+  },
+  {
+   "label": "TCC (system)",
+   "src": "Library/Application Support/com\\.apple\\.TCC/(?P<f>TCC\\.db(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/Library/Application Support/com.apple.TCC/{f}"
+  },
+  {
+   "label": "KnowledgeC (system)",
+   "src": "private/var/db/CoreDuet/Knowledge/(?P<f>knowledgeC\\.db(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/var/db/CoreDuet/Knowledge/{f}"
+  },
+  {
+   "label": "XProtect",
+   "src": "private/var/protected/xprotect/(?P<f>XPdb(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/var/protected/xprotect/{f}"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.bash_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.bash_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zsh_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.zsh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.sh_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.sh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.history",
+   "dest": "MacArtifacts/Files/Users/{u}/.history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.local/share/fish/fish_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.local/share/fish/fish_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.python_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.python_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.mysql_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.mysql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.psql_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.psql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.sqlite_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.sqlite_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.node_repl_history",
+   "dest": "MacArtifacts/Files/Users/{u}/.node_repl_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.lesshst",
+   "dest": "MacArtifacts/Files/Users/{u}/.lesshst"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.viminfo",
+   "dest": "MacArtifacts/Files/Users/{u}/.viminfo"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.bashrc",
+   "dest": "MacArtifacts/Files/Users/{u}/.bashrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.bash_profile",
+   "dest": "MacArtifacts/Files/Users/{u}/.bash_profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.bash_login",
+   "dest": "MacArtifacts/Files/Users/{u}/.bash_login"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.profile",
+   "dest": "MacArtifacts/Files/Users/{u}/.profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zshrc",
+   "dest": "MacArtifacts/Files/Users/{u}/.zshrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zprofile",
+   "dest": "MacArtifacts/Files/Users/{u}/.zprofile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zlogin",
+   "dest": "MacArtifacts/Files/Users/{u}/.zlogin"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zshenv",
+   "dest": "MacArtifacts/Files/Users/{u}/.zshenv"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.config/fish/config\\.fish",
+   "dest": "MacArtifacts/Files/Users/{u}/.config/fish/config.fish"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.gitconfig",
+   "dest": "MacArtifacts/Files/Users/{u}/.gitconfig"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.git-credentials",
+   "dest": "MacArtifacts/Files/Users/{u}/.git-credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.netrc",
+   "dest": "MacArtifacts/Files/Users/{u}/.netrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.pgpass",
+   "dest": "MacArtifacts/Files/Users/{u}/.pgpass"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.my\\.cnf",
+   "dest": "MacArtifacts/Files/Users/{u}/.my.cnf"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.aws/credentials",
+   "dest": "MacArtifacts/Files/Users/{u}/.aws/credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.aws/config",
+   "dest": "MacArtifacts/Files/Users/{u}/.aws/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.kube/config",
+   "dest": "MacArtifacts/Files/Users/{u}/.kube/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.docker/config\\.json",
+   "dest": "MacArtifacts/Files/Users/{u}/.docker/config.json"
+  },
+  {
+   "label": "Terminal sessions",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.zsh_sessions/**",
+   "dest": "MacArtifacts/Files/Users/{u}/.zsh_sessions/{rest}"
+  },
+  {
+   "label": "Terminal sessions",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.bash_sessions/**",
+   "dest": "MacArtifacts/Files/Users/{u}/.bash_sessions/{rest}"
+  },
+  {
+   "label": "SSH keys",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/\\.ssh/(?P<f>authorized_keys2?|known_hosts|config|rc|[^\\\\]+\\.pub)",
+   "dest": "MacArtifacts/Files/Users/{u}/.ssh/{f}"
+  },
+  {
+   "label": "User launch agents",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/Library/LaunchAgents/**",
+   "dest": "MacArtifacts/Files/Users/{u}/Library/LaunchAgents/{rest}"
+  },
+  {
+   "label": "TCC (user)",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/Library/Application Support/com\\.apple\\.TCC/(?P<f>TCC\\.db(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/Users/{u}/Library/Application Support/com.apple.TCC/{f}"
+  },
+  {
+   "label": "Quarantine events",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/Library/Preferences/(?P<f>com\\.apple\\.LaunchServices\\.QuarantineEventsV2(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/Users/{u}/Library/Preferences/{f}"
+  },
+  {
+   "label": "KnowledgeC (user)",
+   "src": "Users/(?P<u>(?!Shared$)[^\\\\]+)/Library/Application Support/Knowledge/(?P<f>knowledgeC\\.db(?:-wal|-shm)?)",
+   "dest": "MacArtifacts/Files/Users/{u}/Library/Application Support/Knowledge/{f}"
+  },
+  {
+   "label": "FSEvents",
+   "src": "\\.fseventsd/(?P<f>[0-9a-f]{16})",
+   "dest": "MacArtifacts/Files/System/Volumes/Data/.fseventsd/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "private/var/log/(?P<f>install\\.log[^\\\\]*)",
+   "dest": "MacArtifacts/Files/private/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "private/var/log/(?P<f>system\\.log[^\\\\]*)",
+   "dest": "MacArtifacts/Files/private/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "private/var/log/apache2/(?P<f>[^\\\\]*log[^\\\\]*)",
+   "dest": "MacArtifacts/Files/private/var/log/apache2/{f}"
+  }
+ ]
+}

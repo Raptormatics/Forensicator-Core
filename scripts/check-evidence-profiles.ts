@@ -32,11 +32,12 @@ for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".json"))) {
   const profile = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as { rules: Rule[] };
   for (const rule of profile.rules) {
     const fSample = SAMPLE_F.find(([re]) => re.test(rule.src))?.[1] ?? "x";
-    const rest = /WER/.test(rule.dest) ? "Report1/Report.wer" : /Tasks\//.test(rule.dest) ? "Microsoft/Windows/Defrag/ScheduledDefrag" : "file.bin";
+    const rest = /Artifacts\/Files\//.test(rule.dest) ? "conf.d/file.conf" : /WER/.test(rule.dest) ? "Report1/Report.wer" : /Tasks\//.test(rule.dest) ? "Microsoft/Windows/Defrag/ScheduledDefrag" : "file.bin";
     const dest = rule.dest.replace(/\{(\w+)\}/g, (_m, k: string) => (k === "f" ? fSample : k === "rest" ? rest : SAMPLE[k] ?? "x"));
     if (dest.startsWith("EVTX/")) continue; // event logs go to Log Analysis, not Host Artifacts
     const c = classifyCollectorPath(dest);
-    const ok = (c.kind === "artifact" && SUPPORTED_COLLECTOR_ROLES.has(c.role)) || c.kind === "sidecar";
+    // "log": Linux/macOS logs, which the folder send passes to Log Analysis.
+    const ok = (c.kind === "artifact" && SUPPORTED_COLLECTOR_ROLES.has(c.role)) || c.kind === "sidecar" || c.kind === "log";
     if (!ok) { failures++; console.error(`${file}: ${rule.label}: ${dest} -> ${JSON.stringify(c)}`); }
   }
   console.log(`${file}: ${profile.rules.length} rules checked`);

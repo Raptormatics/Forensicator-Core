@@ -9,13 +9,13 @@ import Link from "next/link";
 import { FolderTree, HardDrive, Link2, Loader2, Plus, Search, ShieldAlert, ShieldCheck } from "lucide-react";
 import { CaseBadge } from "@/components/cases/case-badge";
 import { formatBytes } from "@/lib/evidence/client-upload";
-import { FORMAT_LABEL, FS_LABEL } from "@/components/evidence/image-summary";
+import { FORMAT_LABEL, FS_LABEL, OS_LABEL } from "@/components/evidence/image-summary";
 
 type Img = {
   id: string; caseId: string; name: string; sizeBytes: string; storage: string; hashStatus: string; createdAt: string;
   location: { name: string } | null; locationPath: string | null;
   case: { id: string; caseSeq: number; title: string; status: string; archivedAt: string | null };
-  format: string | null; mediaSize: number | null; segments: number | null; fileSystems: string[]; windows: boolean; shadowCopies: number;
+  format: string | null; mediaSize: number | null; segments: number | null; fileSystems: string[]; windows: boolean; oses?: string[]; shadowCopies: number;
   verify: string | null;
   lastAnalysis: { id: string; status: string; finishedAt: string | null; error: string | null; result?: { files?: number; hostArtifacts?: { href?: string } } | null } | null;
   running: { kind: string; label: string; progressText: string | null }[];
@@ -69,7 +69,7 @@ export default function DiskAnalysisPage() {
                 <td className="px-3 py-2"><CaseBadge kase={i.case} showTitle /></td>
                 <td className="px-3 py-2 text-zinc-400">{i.format ? `${FORMAT_LABEL[i.format] ?? i.format}${i.segments && i.segments > 1 ? ` · ${i.segments} files` : ""}` : "—"}</td>
                 <td className="px-3 py-2 text-right text-zinc-400">{i.mediaSize ? formatBytes(i.mediaSize) : formatBytes(i.sizeBytes)}</td>
-                <td className="px-3 py-2 text-zinc-400">{i.fileSystems.map((f) => FS_LABEL[f] ?? f).join(", ") || "—"}{i.windows ? <span className="text-sky-400"> · Windows</span> : null}{i.shadowCopies ? ` · ${i.shadowCopies} shadow cop${i.shadowCopies === 1 ? "y" : "ies"}` : ""}</td>
+                <td className="px-3 py-2 text-zinc-400">{i.fileSystems.map((f) => FS_LABEL[f] ?? f).join(", ") || "—"}{(i.oses ?? (i.windows ? ["windows"] : [])).map((o) => <span key={o} className="text-sky-400"> · {OS_LABEL[o] ?? o}</span>)}{i.shadowCopies ? ` · ${i.shadowCopies} shadow cop${i.shadowCopies === 1 ? "y" : "ies"}` : ""}</td>
                 <td className="px-3 py-2">{i.verify === "verified" ? <span className="inline-flex items-center gap-1 text-teal-400"><ShieldCheck className="h-3 w-3" />verified</span> : i.verify === "mismatch" ? <span className="inline-flex items-center gap-1 text-red-400"><ShieldAlert className="h-3 w-3" />mismatch</span> : i.verify === "computed" ? <span className="text-zinc-400">hashed</span> : <span className="text-zinc-600">—</span>}</td>
                 <td className="px-3 py-2 text-zinc-400">
                   {i.running.length ? <span className="inline-flex items-center gap-1 text-zinc-300"><Loader2 className="h-3 w-3 animate-spin" />{i.running[0].kind === "analyse_image" ? "analysing" : i.running[0].kind === "verify_image" ? "verifying" : "hashing"}{i.running[0].progressText ? ` (${i.running[0].progressText})` : ""}</span>

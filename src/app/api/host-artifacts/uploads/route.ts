@@ -12,6 +12,8 @@ import { parseCollectionManifest, verifyAgainstManifest, type ParsedCollectionMa
 import { notArchived } from "@/lib/cases/archive";
 import { canAccessOrg } from "@/lib/auth/org-access";
 import { ownsStagedFile, requireUploadAuth, assertTokenCase, bindTokenHost, recordTokenUse } from "@/lib/auth/upload-token";
+import { queueCollectorStore } from "@/lib/evidence/collector-store";
+import type { StoreFileEntry } from "@/lib/evidence/jobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -130,6 +132,9 @@ export async function POST(req: NextRequest) {
     type PendingFile = {
       role: WinArtifactFileRole; profileName: string | null; relativePath?: string | null;
       journalMetadataText?: string | null; log1File?: File | null; log2File?: File | null;
+      // Collector-folder mode: the sidecars' own paths, so a token upload's copy in the
+      // Evidence Store keeps their names.
+      log1Name?: string; log2Name?: string; usnMetadataName?: string;
       // Collector-folder mode only (see below): where this copy came from,
       // and its path relative to WindowsArtifacts for manifest verification.
       provenance?: string | null; manifestPath?: string | null;
@@ -143,6 +148,7 @@ export async function POST(req: NextRequest) {
     };
     const pending: PendingFile[] = [];
     let manifest: ParsedCollectionManifest | null = null;
+    let manifestRaw: { rel: string; text: string } | null = null;
 
     // ── Collector-folder mode ────────────────────────────────────────────
     // The upload page's "Collector folder" picker sends every file under
@@ -180,7 +186,9 @@ export async function POST(req: NextRequest) {
         const c = classifyForUpload(entry.relPath);
         if (c.kind === "manifest" && entry.file) {
           try {
-            manifest = parseCollectionManifest(Buffer.from(await entry.file.arrayBuffer()));
+            const raw = Buffer.from(await entry.file.arrayBuffer());
+            manifest = parseCollectionManifest(raw);
+            manifestRaw = { rel: entry.relPath, text: raw.toString("utf8") };
           } catch (err) {
             return NextResponse.json({ error: "invalid_manifest", message: `CollectionManifest could not be parsed: ${err instanceof Error ? err.message : String(err)}` }, { status: 400 });
           }
@@ -201,9 +209,9 @@ export async function POST(req: NextRequest) {
       for (const { entry, sidecar, attachTo } of sidecars) {
         const owner = byGroup.get(attachTo);
         if (!owner || !entry.file) continue; // sidecars are always small — never staged
-        if (sidecar === "log1") owner.log1File = entry.file;
-        else if (sidecar === "log2") owner.log2File = entry.file;
-        else owner.journalMetadataText = await entry.file.text();
+        if (sidecar === "log1") { owner.log1File = entry.file; owner.log1Name = entry.relPath; }
+        else if (sidecar === "log2") { owner.log2File = entry.file; owner.log2Name = entry.relPath; }
+        else { owner.journalMetadataText = await entry.file.text(); owner.usnMetadataName = entry.relPath; }
       }
       pending.push(...byGroup.values());
     }
@@ -361,6 +369,8 @@ export async function POST(req: NextRequest) {
     const queue = getWinArtifactsQueue();
 
     const createdFiles = [];
+    const storeEntries: StoreFileEntry[] = [];
+    let storeBytes = BigInt(0);
     for (const p of pending) {
       // Staged (chunk-uploaded) files are already fully on disk — stream
       // the hash and rename into place instead of ever buffering a
@@ -416,6 +426,13 @@ export async function POST(req: NextRequest) {
         data: { storagePath, log1StoragePath, log2StoragePath },
       });
       createdFiles.push(updated);
+      if (auth.token) {
+        storeEntries.push({ rel: filename, path: storagePath });
+        storeBytes += BigInt(fileSize);
+        if (log1StoragePath) storeEntries.push({ rel: p.log1Name ?? `${filename}.LOG1`, path: log1StoragePath });
+        if (log2StoragePath) storeEntries.push({ rel: p.log2Name ?? `${filename}.LOG2`, path: log2StoragePath });
+        if (p.journalMetadataText && p.usnMetadataName) storeEntries.push({ rel: p.usnMetadataName, text: p.journalMetadataText });
+      }
     }
 
     // Queue only once every row and file exists: some jobs read a sibling
@@ -429,7 +446,12 @@ export async function POST(req: NextRequest) {
 
     await recordTokenUse(auth, req, "host_artifacts", { uploadId: upload.id, hostname, files: createdFiles.length });
 
+    // A collector upload (token) is also kept in the case's Evidence Store, linked to these files.
+    if (auth.token && manifestRaw) storeEntries.push({ rel: manifestRaw.rel, text: manifestRaw.text });
+    const evidenceStore = auth.token ? await queueCollectorStore(req, auth, kase, hostname, storeEntries, storeBytes, "the host artifacts") : undefined;
+
     return NextResponse.json({
+      ...(evidenceStore ? { evidence_store: evidenceStore } : {}),
       // fileSize is BigInt — not JSON-serializable as-is.
       upload: { ...upload, files: createdFiles.map((f) => ({ ...f, fileSize: f.fileSize.toString() })) },
     }, { status: 201 });

@@ -15,6 +15,7 @@ import { getWinArtifactsSystemPythonPath } from "@/lib/settings/system";
 import { itemFilePath, type ItemWithFile } from "./item-file";
 import { resolveInLocation } from "./locations";
 import { readHead } from "./finalize";
+import { volumeKeys } from "./volume-keys";
 
 export type ImageFormat = "ewf" | "raw" | "vmdk" | "vhdi" | "qcow";
 export type Segment = { path: string; name: string };
@@ -115,7 +116,11 @@ export async function runImageRead(
 ): Promise<Record<string, unknown>> {
   const python = await getWinArtifactsSystemPythonPath();
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [SCRIPT, JSON.stringify(request)], { stdio: ["ignore", "pipe", "pipe"] });
+    // The request goes in on stdin: it can carry BitLocker keys, which must not be visible
+    // in the process list.
+    const child = spawn(python, [SCRIPT], { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(request));
     let buf = "", stderr = "", last: Record<string, unknown> | null = null;
     let chain = Promise.resolve();
     const timer = opts.timeoutMs ? setTimeout(() => { child.kill("SIGKILL"); reject(new ImageError("Reading the image took too long.", 504)); }, opts.timeoutMs) : null;
@@ -154,24 +159,28 @@ export async function runImageRead(
 }
 
 /** Format and segments, or an ImageError explaining why this item can't be opened. */
-export async function imageRequestFor(item: ItemWithFile): Promise<{ format: ImageFormat; segments: Segment[] }> {
+export async function imageRequestFor(item: ItemWithFile): Promise<{ format: ImageFormat; segments: Segment[]; keys?: Record<string, unknown> }> {
   const format = await imageFormat(item);
   if (!format) throw new ImageError("This item is not a disk image the explorer can open (E01, raw/dd, split raw, VMDK, VHD/VHDX, QCOW2).");
-  return { format, segments: await imageSegments(item, format) };
+  const keys = await volumeKeys(item.id);
+  return { format, segments: await imageSegments(item, format), ...(Object.keys(keys).length ? { keys } : {}) };
 }
 
 export type ImageInfo = Record<string, unknown> & { format: ImageFormat; mediaSize: number; volumes: unknown[]; segmentNames: string[]; infoVersion?: number };
 
 /** Raised when "info" learns something new (2: Windows volumes and shadow copies), so
  *  cached info from before is read again. */
-const INFO_VERSION = 2;
+const INFO_VERSION = 3; // 3: OS per volume, LVM logical volumes, BitLocker details
 
 /** The image's format, size, partitions and file systems; cached on the item after the first
  *  read unless `refresh`. */
 export async function imageInfo(item: ItemWithFile, refresh = false): Promise<ImageInfo> {
-  if (!refresh && item.imageInfo && typeof item.imageInfo === "object" && (item.imageInfo as ImageInfo).infoVersion === INFO_VERSION) return item.imageInfo as ImageInfo;
+  // While a BitLocker volume is unlocked, info shows what is inside it: read it fresh, and
+  // keep the cached copy as the locked view (what anyone sees without the key).
+  const unlocked = Object.keys(await volumeKeys(item.id)).length > 0;
+  if (!refresh && !unlocked && item.imageInfo && typeof item.imageInfo === "object" && (item.imageInfo as ImageInfo).infoVersion === INFO_VERSION) return item.imageInfo as ImageInfo;
   const req = await imageRequestFor(item);
   const info = { ...(await runImageRead({ cmd: "info", image: req }, { timeoutMs: 120_000 })), segmentNames: req.segments.map((s) => s.name), infoVersion: INFO_VERSION } as ImageInfo;
-  await prisma.evidenceItem.update({ where: { id: item.id }, data: { imageInfo: info as unknown as Prisma.InputJsonValue } });
+  if (!unlocked) await prisma.evidenceItem.update({ where: { id: item.id }, data: { imageInfo: info as unknown as Prisma.InputJsonValue } });
   return info;
 }

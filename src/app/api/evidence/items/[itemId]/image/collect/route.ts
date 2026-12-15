@@ -33,6 +33,9 @@ export async function POST(req: NextRequest, props: Params) {
   const volume = volumeParam(typeof body?.volume === "string" ? body.volume : null);
   const path = imagePathParam(typeof body?.path === "string" ? body.path : null);
   const stream = typeof body?.stream === "string" && body.stream ? body.stream.slice(0, 255) : null;
+  // A deleted NTFS file, by MFT record; "folder" is where it was (from the deleted-files list).
+  const mft = typeof body?.mft === "number" && Number.isSafeInteger(body.mft) && body.mft >= 0 ? body.mft : null;
+  const deletedFolder = mft !== null && typeof body?.folder === "string" ? imagePathParam(body.folder) ?? "/" : "/";
   if (!volume || !path) return NextResponse.json({ error: "Invalid volume or path." }, { status: 400 });
 
   try {
@@ -41,10 +44,12 @@ export async function POST(req: NextRequest, props: Params) {
     const base = vols.find((v) => v.id === volume.split(".")[0]);
     const apfs = base?.apfsVolumes?.find((v) => v.id === volume);
     const volumeLabel = `${volume}${apfs?.name ? ` ${apfs.name}` : base?.label ? ` ${base.label}` : ""}${base?.fs ? ` (${base.fs})` : ""}`;
-    const st = await runImageRead({ cmd: "stat", image: await imageRequestFor(l.item), volume, path }, { timeoutMs: 60_000 }) as { entry: { type: string; size: number; ntfs?: { streams: { name: string; size: number }[] } } };
+    const st = await runImageRead({ cmd: "stat", image: await imageRequestFor(l.item), volume, path, ...(mft !== null ? { mft } : {}) }, { timeoutMs: 60_000 }) as { entry: { name: string; type: string; size: number; ntfs?: { streams: { name: string; size: number }[] } } };
+    if (mft !== null && st.entry.type === "dir") return NextResponse.json({ error: "Collect deleted files one at a time; a deleted folder's contents are listed as files." }, { status: 400 });
+    const shownPath = mft !== null ? `/Deleted files${deletedFolder === "/" ? "" : deletedFolder}/${st.entry.name || `record ${mft}`}` : path;
     const isFolder = st.entry.type === "dir" && !stream;
     if (st.entry.type === "link") return NextResponse.json({ error: "That is a symbolic link; collect what it points to instead." }, { status: 400 });
-    if (path === "/" ) return NextResponse.json({ error: "Collect a folder or file, not the whole volume." }, { status: 400 });
+    if (path === "/" && mft === null) return NextResponse.json({ error: "Collect a folder or file, not the whole volume." }, { status: 400 });
     const size = BigInt(stream ? st.entry.ntfs?.streams.find((s) => s.name === stream)?.size ?? 0 : isFolder ? 0 : st.entry.size);
 
     const scope = scopeOf(l.kase.organizationId);
@@ -54,8 +59,8 @@ export async function POST(req: NextRequest, props: Params) {
       return createEvidenceJob({
         caseId: l.kase.id, organizationId: l.kase.organizationId, kind: "collect", itemId: l.item.id, totalBytes: size,
         actor: { ...l.who.custody, id: l.who.actor.id },
-        params: { volume, volumeLabel, path, stream, isFolder },
-        label: `Collect ${path}${stream ? `:${stream}` : ""}${isFolder ? " (folder)" : ""} from ${l.item.name}`,
+        params: { volume, volumeLabel, path: shownPath, stream, isFolder, ...(mft !== null ? { mft } : {}) },
+        label: `Collect ${mft !== null ? `deleted file ${shownPath.replace(/^\/Deleted files/, "")}` : path}${stream ? `:${stream}` : ""}${isFolder ? " (folder)" : ""} from ${l.item.name}`,
       });
     });
     if (result instanceof NextResponse) return result;

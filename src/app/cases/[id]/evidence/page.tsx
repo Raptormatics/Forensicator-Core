@@ -461,7 +461,8 @@ type ItemDetail = {
 const ACTION_LABEL: Record<string, string> = {
   added: "Added", hashed: "Hashed", verified: "Hash verified", hash_mismatch: "Hash mismatch", renamed: "Renamed", moved: "Moved",
   notes_changed: "Notes changed", previewed: "Previewed", downloaded: "Downloaded", sent_to_analysis: "Sent to analysis", deleted: "Deleted",
-  collected: "Files collected from the image", analysed: "Analysed (artifacts sent to Host Artifacts and Log Analysis)", previewed_in_image: "Previewed a file inside the image",
+  collected: "Files collected from the image", bitlocker_unlocked: "BitLocker volume unlocked", bitlocker_locked: "BitLocker key forgotten (locked)",
+  bitlocker_unlock_failed: "BitLocker unlock attempt failed", analysed: "Analysed (artifacts sent to Host Artifacts and Log Analysis)", previewed_in_image: "Previewed a file inside the image",
   image_verified: "Image data verified against its stored hash", image_hash_mismatch: "Image data does NOT match its stored hash", image_hashed: "Image data hashed",
 };
 

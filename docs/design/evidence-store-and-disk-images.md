@@ -440,3 +440,50 @@ one and will cite store items and image paths as evidence sources.
   shadow copy's hosts file showing the content from before the snapshot. 405 s on a 2-vCPU VM.
 - **Phase 4 next:** Linux/macOS profiles (map `/etc`, `/home`, `/var/log` into the
   `LinuxArtifacts/Files/` layout), BitLocker, collector push into the store, NTFS deleted entries.
+
+## 15. As built (phase 4, 2026-12-18)
+
+- **Collector uploads into the store** (`src/lib/evidence/collector-store.ts`, job `store_files`):
+  no collector change. When `/api/investigations/upload` or `/api/host-artifacts/uploads` is
+  called with an upload token (`fut_…`), what Core received is also filed under
+  `Collector uploads/<hostname>/<token label>/`: the investigation ZIP (staged on a storage source
+  and moved in), and every Host Artifacts file at its collector path, hive `.LOG1/.LOG2` and SQLite
+  sidecars under their own names, the USN metadata text and the raw CollectionManifest. Host
+  Artifacts files are hardlinked from the analysis's copy (no extra space on one file system).
+  Custody actor: the token (`upload token "<label>" (fut_xxxxxx…)`). A store failure (quota,
+  space) fails only that job; the collector's upload and its analyses are unaffected. Browser
+  uploads already go through the store, so only token uploads do this. The responses carry
+  `evidence_store: { queued, folder | reason }`.
+- **Linux and macOS profiles** (`profiles/linux.json` 164 rules, `profiles/macos.json` 83 rules),
+  generated from `linux_artifacts.sh` / `macos_artifacts.sh` and the collectors' `raw_log_globs`,
+  into `LinuxArtifacts/Files/<abs path>` / `MacArtifacts/Files/<path as on the running Mac>`
+  (`/private/etc`, `/private/var` read as `/etc`, `/var`). Not extracted: `/proc` and command
+  output, the journal export, unified log exports, bodyfile, processes, the BTM database
+  (Core reads `sfltool` output for it), FSEvents beyond the volume's `.fseventsd`. Analyse image
+  picks the profile from the volume's detected OS (`os` in `info`: Windows by
+  `\Windows\System32\config\SYSTEM`, Linux by `/etc/passwd` on ext, macOS by `/Users` with
+  `/private/var` or `/Library` on HFS+/APFS).
+- **LVM** (libvslvm): a partition holding an LVM physical volume (`LABELONE`) lists its logical
+  volumes as `pN.lM`; browsable, collectable, analysable. Single-PV volume groups.
+- **BitLocker** (libbde): a locked partition reports its encryption method and key protectors;
+  `POST …/image/unlock` takes a recovery password (48 digits, any separators) or a password,
+  tries it, then keeps it in Redis (BullMQ's client) AES-256-GCM-encrypted with a key derived from
+  `NEXTAUTH_SECRET`, 12 h TTL (`src/lib/evidence/volume-keys.ts`); `DELETE` forgets it. The web
+  server and workers both read it, so collect/analyse/verify work on unlocked volumes. Keys go to
+  `image-read.py` on stdin (every request now does), never argv; never in the database, custody
+  (which records only the protector kind) or logs. Cached `imageInfo` stays the locked view.
+  Startup keys (.BEK) and TPM-only volumes: not supported.
+- **Deleted NTFS files** (`image-read.py deleted`, `GET …/image/deleted`): unused MFT records
+  with a `$FILE_NAME`, scanned 20,000 records per request, name and folder rebuilt from
+  `$FILE_NAME` parent references (libfsntfs gives no name for unused records). Preview, stat and
+  Collect accept `mft` instead of `path`; recovered files go under
+  `Collected from <image>/<volume>/Deleted files/<folder>/`, custody "recovered deleted file".
+  Data may be overwritten: the UI says so.
+- **Tested:** collector token uploads on a local Core-only instance (the Enterprise test appliance
+  refuses bearer tokens without a licence); Linux on ext4 in LVM with real `/etc` and logs (20
+  files, 17/17 parsed, 3 logs to Log Analysis); macOS on HFS+ (7 files, 6/6 parsed); a BitLocker
+  AES-XTS-128 VHDX made on Windows 11 Pro (unlock by recovery password and password, wrong key
+  refused, collect via the worker, lock); a deleted file recovered with the right hash.
+  APFS still untested on a real image.
+- **Not done:** NTFS deleted entries' paths when the parent record was reused (shown as
+  `<record n>`), multi-PV LVM, APFS/FileVault and LUKS unlocking, carving of unallocated space.

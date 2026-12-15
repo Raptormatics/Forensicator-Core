@@ -8,9 +8,12 @@ import { formatBytes } from "@/lib/evidence/client-upload";
 
 export type ImageVolume = {
   id: string; offset: number; size: number; scheme: string; type: string | null; fs: string | null; fsDetail?: string | null;
-  label: string | null; readable: boolean; error?: string; apfsVolumes?: { id: string; name: string; locked: boolean }[];
-  windows?: boolean; shadowCopies?: ShadowCopy[];
+  label: string | null; readable: boolean; error?: string; apfsVolumes?: { id: string; name: string; locked: boolean; os?: "windows" | "linux" | "macos" | null }[];
+  windows?: boolean; shadowCopies?: ShadowCopy[]; os?: "windows" | "linux" | "macos" | null;
+  logicalVolumes?: (Omit<ImageVolume, "logicalVolumes" | "offset" | "scheme" | "type"> & { name: string })[];
+  bitlocker?: { locked: boolean; encryption?: string; description?: string; protectors?: string[] } | null;
 };
+export const OS_LABEL: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS" };
 export type ShadowCopy = { id: string; index: number; created: string | null; identifier: string; size: number };
 export type ImageInfo = {
   format: string; mediaSize: number; partitionScheme: string; volumes: ImageVolume[]; segmentNames: string[];
@@ -77,9 +80,18 @@ export function ImageSummary({ itemId, caseId, closed, hashed, onJobStarted }: {
             {info.volumes.map((v) => (
               <li key={v.id} className={v.readable ? "text-zinc-300" : "text-zinc-500"}>
                 {volumeName(v)} · {v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown file system"} · {formatBytes(v.size)}{v.type ? ` · ${v.type}` : ""}
-                {v.windows && <span className="text-sky-400"> · Windows</span>}
+                {v.os && <span className="text-sky-400"> · {OS_LABEL[v.os]}</span>}
                 {v.shadowCopies?.length ? <span className="text-zinc-400"> · {v.shadowCopies.length} shadow cop{v.shadowCopies.length === 1 ? "y" : "ies"}</span> : null}
-                {v.error && <span className="text-amber-400"> — {v.error}</span>}
+                {v.error && !v.bitlocker && <span className="text-amber-400"> — {v.error}</span>}
+                {v.bitlocker && <BitLockerRow itemId={itemId} volume={v} onChanged={load} />}
+                {v.logicalVolumes?.map((lv) => (
+                  <div key={lv.id} className="ml-4 text-zinc-400">
+                    LVM “{lv.name}” · {lv.fs ? (FS_LABEL[lv.fs] ?? lv.fs) : "unknown file system"}{lv.label ? ` “${lv.label}”` : ""} · {formatBytes(lv.size)}{lv.os && <span className="text-sky-400"> · {OS_LABEL[lv.os]}</span>}
+                  </div>
+                ))}
+                {v.apfsVolumes?.map((a) => (
+                  <div key={a.id} className="ml-4 text-zinc-400">APFS “{a.name}”{a.locked ? " (encrypted)" : ""}{a.os && <span className="text-sky-400"> · {OS_LABEL[a.os]}</span>}</div>
+                ))}
               </li>
             ))}
           </ul>
@@ -89,7 +101,7 @@ export function ImageSummary({ itemId, caseId, closed, hashed, onJobStarted }: {
               {Object.entries(info.ewf.storedHashes).map(([k, v]) => <FragmentRow key={k} label={`Stored ${k.toUpperCase()}`} value={v} mono />)}
             </dl>
           )}
-          {!closed && info.volumes.some((v) => v.windows) && <AnalysePanel itemId={itemId} volumes={info.volumes} onStarted={onJobStarted} />}
+          {!closed && analysable(info.volumes).length > 0 && <AnalysePanel itemId={itemId} volumes={info.volumes} onStarted={onJobStarted} />}
           <div className="border-t border-zinc-800 pt-2 text-xs space-y-1">
             {job ? (
               <p className="flex items-center gap-2 text-zinc-400"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying: reading the whole image{job.progressText ? ` (${job.progressText})` : ""}…</p>
@@ -118,24 +130,37 @@ function FragmentRow({ label, value, mono }: { label: string; value: string; mon
 }
 
 /** Analyse image: the Windows artifacts of one volume into Host Artifacts, event logs into Log Analysis. */
+/** Volumes holding an installation Analyse image can read: partitions, LVM logical volumes,
+ *  APFS volumes, and the shadow copies of Windows partitions. */
+function analysable(volumes: ImageVolume[]): { id: string; label: string; os: string; base: ImageVolume }[] {
+  return volumes.flatMap((v) => [
+    ...(v.os ? [{ id: v.id, label: `${volumeName(v)} (${OS_LABEL[v.os]})`, os: v.os, base: v }] : []),
+    ...(v.os === "windows" ? (v.shadowCopies ?? []).map((sc) => ({ id: sc.id, label: `  ${volumeName(v)}, shadow copy ${sc.index}${sc.created ? ` of ${new Date(sc.created).toLocaleString()}` : ""}`, os: "windows", base: v })) : []),
+    ...(v.logicalVolumes ?? []).filter((l) => l.os).map((l) => ({ id: l.id, label: `LVM “${l.name}” (${OS_LABEL[l.os!]})`, os: l.os!, base: v })),
+    ...(v.apfsVolumes ?? []).filter((a) => a.os).map((a) => ({ id: a.id, label: `APFS “${a.name}” (${OS_LABEL[a.os!]})`, os: a.os!, base: v })),
+  ]);
+}
+
+const ANALYSE_TEXT: Record<string, string> = {
+  windows: "Copies the artifacts the Windows collector collects (registry hives, Prefetch, LNK and Jump Lists, $MFT, $UsnJrnl, SRUM, browser history, scheduled tasks, …) into the Evidence Store, then sends them to Host Artifacts as one collection and each event log to Log Analysis.",
+  linux: "Copies what the Linux collector collects (accounts and sudoers, cron and systemd units, shell histories, SSH keys, login records, configuration, logs) into the Evidence Store, then sends them to Host Artifacts as one collection and the logs to Log Analysis.",
+  macos: "Copies what the macOS collector collects (launch agents and daemons, shell histories, SSH keys, TCC, quarantine events, KnowledgeC, configuration, logs) into the Evidence Store, then sends them to Host Artifacts as one collection and the logs to Log Analysis.",
+};
+
 function AnalysePanel({ itemId, volumes, onStarted }: { itemId: string; volumes: ImageVolume[]; onStarted?: () => void }) {
-  const windows = volumes.filter((v) => v.windows);
-  const [volume, setVolume] = useState(windows[0]?.id ?? "");
+  const options = analysable(volumes);
+  const [volume, setVolume] = useState(options[0]?.id ?? "");
   const [shadows, setShadows] = useState(true);
   const [hostname, setHostname] = useState("");
   const [state, setState] = useState<{ busy?: boolean; error?: string; started?: boolean }>({});
-  const vol = volumes.find((v) => v.id === volume.split(".")[0]);
-  const shadowCount = vol?.shadowCopies?.length ?? 0;
-  const options = windows.flatMap((v) => [
-    { id: v.id, label: `${volumeName(v)} (Windows)` },
-    ...(v.shadowCopies ?? []).map((s) => ({ id: s.id, label: `  ${volumeName(v)}, shadow copy ${s.index}${s.created ? ` of ${new Date(s.created).toLocaleString()}` : ""}` })),
-  ]);
+  const chosen = options.find((o) => o.id === volume);
+  const shadowCount = chosen?.os === "windows" && !volume.includes(".") ? chosen.base.shadowCopies?.length ?? 0 : 0;
 
   async function start() {
     setState({ busy: true });
     const res = await fetch(`/api/evidence/items/${itemId}/image/analyse`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ volume, includeShadowHives: shadows && !volume.includes(".s"), hostname: hostname.trim() || null }),
+      body: JSON.stringify({ volume, includeShadowHives: shadows && shadowCount > 0, hostname: hostname.trim() || null }),
     });
     const body = await res.json().catch(() => ({}));
     setState(res.ok ? { started: true } : { error: body.error ?? "Could not start the analysis." });
@@ -145,11 +170,11 @@ function AnalysePanel({ itemId, volumes, onStarted }: { itemId: string; volumes:
   return (
     <div className="border-t border-zinc-800 pt-2 text-xs space-y-2">
       <p className="flex items-center gap-1.5 text-zinc-300"><ScanSearch className="h-3.5 w-3.5 text-zinc-500" /> Analyse image</p>
-      <p className="text-zinc-500">Copies the artifacts the Windows collector collects (registry hives, Prefetch, LNK and Jump Lists, $MFT, $UsnJrnl, SRUM, browser history, scheduled tasks, …) into the Evidence Store, then sends them to Host Artifacts as one collection and each event log to Log Analysis.</p>
+      <p className="text-zinc-500">{ANALYSE_TEXT[chosen?.os ?? "windows"]}</p>
       <select value={volume} onChange={(e) => setVolume(e.target.value)} className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200">
         {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
       </select>
-      {!volume.includes(".s") && shadowCount > 0 && (
+      {shadowCount > 0 && (
         <label className="flex items-center gap-2 text-zinc-400"><input type="checkbox" checked={shadows} onChange={(e) => setShadows(e.target.checked)} />
           Also the registry hives of its {shadowCount} shadow cop{shadowCount === 1 ? "y" : "ies"} (as historical hives)</label>
       )}
@@ -161,6 +186,47 @@ function AnalysePanel({ itemId, volumes, onStarted }: { itemId: string; volumes:
         {state.started && <span className="text-teal-300">Started: follow it under Background work.</span>}
         {state.error && <span className="text-red-400">{state.error}</span>}
       </div>
+    </div>
+  );
+}
+
+/** A BitLocker partition: what it is, and unlock (recovery password or password) or lock. */
+function BitLockerRow({ itemId, volume, onChanged }: { itemId: string; volume: ImageVolume; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<"recoveryPassword" | "password">("recoveryPassword");
+  const [value, setValue] = useState("");
+  const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
+  const b = volume.bitlocker!;
+  async function unlock() {
+    setState({ busy: true });
+    const res = await fetch(`/api/evidence/items/${itemId}/image/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ volume: volume.id, [kind]: value }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setState({ error: body.error ?? "Could not unlock." }); return; }
+    setValue(""); setOpen(false); setState({}); onChanged();
+  }
+  async function lock() {
+    await fetch(`/api/evidence/items/${itemId}/image/unlock`, { method: "DELETE" });
+    onChanged();
+  }
+  return (
+    <div className="ml-4 mt-0.5 text-zinc-400">
+      BitLocker{b.encryption ? ` ${b.encryption}` : ""}{b.protectors?.length ? ` · protectors: ${b.protectors.join(", ")}` : ""} ·{" "}
+      {b.locked
+        ? <>{!open && <button onClick={() => setOpen(true)} className="text-teal-400 hover:text-teal-300">Unlock…</button>}</>
+        : <><span className="text-teal-400">unlocked</span> <button onClick={lock} className="text-zinc-500 hover:text-zinc-300">Lock</button></>}
+      {open && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-200">
+            <option value="recoveryPassword">Recovery password</option><option value="password">Password</option>
+          </select>
+          <input type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === "recoveryPassword" ? "123456-123456-… (48 digits)" : "Password"}
+            className="w-72 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-zinc-200" />
+          <button disabled={!value || state.busy} onClick={unlock} className="rounded bg-teal-600 px-2 py-0.5 text-white hover:bg-teal-500 disabled:opacity-50">{state.busy ? "Unlocking…" : "Unlock"}</button>
+          <button onClick={() => { setOpen(false); setState({}); }} className="text-zinc-500">Cancel</button>
+          {state.error && <span className="w-full text-red-400">{state.error}</span>}
+          <span className="w-full text-[11px] text-zinc-500">The key is kept, encrypted, in server memory (Redis) for 12 hours or until Lock; never in the database or the logs.</span>
+        </div>
+      )}
     </div>
   );
 }

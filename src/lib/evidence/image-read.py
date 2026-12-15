@@ -7,7 +7,7 @@ process exits. Nothing is held open between requests, so a 4 TB image costs only
 reads the request needs, and a crash or hang in a library on a malformed image stays in
 this process (the caller applies a timeout).
 
-Usage: image-read.py '<json request>'
+Usage: image-read.py < request.json   (or the JSON as the only argument, for testing)
 
 Request:
   {"cmd": "info" | "list" | "stat" | "read" | "extract" | "extract_profile" | "hash",
@@ -226,6 +226,9 @@ def sniff_fs(view):
     head = view.read_at(0, 4096)
     if len(head) < 1100:
         return None
+    # Before FAT: a BitLocker boot sector imitates a FAT32 one.
+    if head[3:11] == b"-FVE-FS-" or head[0:8] == b"-FVE-FS-":
+        return "bitlocker"
     if head[3:11] == b"NTFS    ":
         return "ntfs"
     if head[3:11] == b"EXFAT   ":
@@ -238,8 +241,6 @@ def sniff_fs(view):
         return "hfs"
     if head[32:36] == b"NXSB":
         return "apfs"
-    if head[0:8] == b"-FVE-FS-" or head[3:11] == b"-FVE-FS-":
-        return "bitlocker"
     return None
 
 
@@ -330,6 +331,131 @@ def volume_label(kind, fs):
     return None
 
 
+VOL_ID = re.compile(r"(whole|p\d{1,3})(?:\.([vsl])(\d{1,3}))?")
+KEYS = {}  # BitLocker keys per partition id, from the request ({"p2": {"recoveryPassword": "…"}})
+
+
+class Locked(Fail):
+    pass
+
+
+def bitlocker_view(view, vid):
+    """The decrypted view of a BitLocker partition, using this request's key for it."""
+    import pybde
+    k = KEYS.get(vid) or {}
+    if not k:
+        raise Locked("This volume is BitLocker-encrypted: unlock it with its recovery password or password first.")
+    v = pybde.volume()
+    if k.get("recoveryPassword"):
+        v.set_recovery_password(k["recoveryPassword"])
+    if k.get("password"):
+        v.set_password(k["password"])
+    try:
+        v.open_file_object(view)
+        if v.is_locked():
+            v.unlock()
+    except Exception:
+        pass
+    if v.is_locked():
+        raise Locked("The BitLocker key did not unlock this volume.")
+    return Handle(v, v.get_size())
+
+
+def bitlocker_info(view):
+    """What a locked BitLocker volume tells about itself (no key needed)."""
+    out = {"locked": True}
+    try:
+        import pybde
+        v = pybde.volume()
+        v.open_file_object(view)
+        out["encryption"] = {0x8000: "AES-128 with diffuser", 0x8001: "AES-256 with diffuser", 0x8002: "AES-128", 0x8003: "AES-256", 0x8004: "AES-XTS-128", 0x8005: "AES-XTS-256"}.get(v.get_encryption_method(), str(v.get_encryption_method()))
+        out["description"] = v.get_description()
+        out["protectors"] = []
+        for i in range(v.get_number_of_key_protectors()):
+            kp = v.get_key_protector(i)
+            t = kp.get_type()
+            out["protectors"].append({0x0000: "clear key", 0x0100: "TPM", 0x0200: "startup key", 0x0500: "TPM and PIN", 0x0800: "recovery password", 0x2000: "password"}.get(t, f"type 0x{t:04x}"))
+    except Exception:
+        pass
+    return out
+
+
+def lvm_volumes(view):
+    import pyvslvm
+    h = pyvslvm.handle()
+    h.open_file_object(view)
+    h.open_physical_volume_files_as_file_objects([view])
+    vg = h.get_volume_group()
+    return vg, [vg.get_logical_volume(i) for i in range(vg.get_number_of_logical_volumes())]
+
+
+def is_lvm(view):
+    head = view.read_at(0, 2048)
+    return head[512:520] == b"LABELONE" or head[0:8] == b"LABELONE"
+
+
+def os_of(kind, fs):
+    """windows | linux | macos when the volume holds an installation (or a macOS Data volume)."""
+    def has(*parts):
+        sep = "\\" if kind in ("ntfs", "fat") else "/"
+        try:
+            return fs.get_file_entry_by_path(sep + sep.join(parts)) is not None
+        except Exception:
+            return False
+    if kind == "ntfs" and has("Windows", "System32", "config", "SYSTEM"):
+        return "windows"
+    if kind == "ext" and has("etc", "passwd"):
+        return "linux"
+    if kind in ("hfs", "apfs") and has("Users") and (has("private", "var") or has("Library")):
+        return "macos"
+    return None
+
+
+def describe_fs(kind, view, vid, entry):
+    """Fills entry with what the file system on view holds."""
+    entry["fs"] = kind
+    if kind in ("ntfs", "ext", "fat", "hfs"):
+        try:
+            fs = open_fs(kind, view)
+            entry["label"] = volume_label(kind, fs)
+            entry["os"] = os_of(kind, fs)
+            if kind == "ntfs":
+                entry["windows"] = entry["os"] == "windows"
+                entry["shadowCopies"] = shadow_copies(view, vid)
+            if kind == "fat" and hasattr(fs, "get_file_system_format"):
+                entry["fsDetail"] = {1: "exFAT", 2: "FAT12", 3: "FAT16", 4: "FAT32"}.get(fs.get_file_system_format())
+            entry["readable"] = True
+        except Exception as e:
+            entry["error"] = str(e).splitlines()[0][:300]
+    elif kind == "apfs":
+        try:
+            c = open_fs("apfs", view)
+            entry["apfsVolumes"] = []
+            for i in range(c.get_number_of_volumes()):
+                av = c.get_volume(i)
+                locked = bool(av.is_locked())
+                entry["apfsVolumes"].append({"id": f"{vid}.v{i}", "name": av.get_name(), "locked": locked, "os": None if locked else os_of("apfs", av)})
+            entry["readable"] = True
+        except Exception as e:
+            entry["error"] = str(e).splitlines()[0][:300]
+    elif kind is None and is_lvm(view):
+        entry["fs"] = "lvm"
+        try:
+            vg, lvs = lvm_volumes(view)
+            entry["label"] = vg.get_name()
+            entry["logicalVolumes"] = []
+            for i, lv in enumerate(lvs):
+                lview = Handle(lv, lv.get_size())
+                sub = {"id": f"{vid}.l{i}", "name": lv.get_name(), "size": lv.get_size(), "label": None, "readable": False}
+                describe_fs(sniff_fs(lview), lview, f"{vid}.l{i}", sub)
+                entry["logicalVolumes"].append(sub)
+            entry["readable"] = True
+        except ImportError:
+            entry["error"] = "LVM support (libvslvm) is not installed on the server."
+        except Exception as e:
+            entry["error"] = str(e).splitlines()[0][:300]
+
+
 def describe(disk):
     scheme, vols = volumes(disk)
     result = []
@@ -337,30 +463,17 @@ def describe(disk):
         view = Sub(disk, off, size)
         kind = sniff_fs(view)
         entry = {"id": vid, "offset": off, "size": size, "scheme": sch, "type": tname, "fs": kind, "label": None, "readable": False}
-        if kind in ("ntfs", "ext", "fat", "hfs"):
+        if kind == "bitlocker":
+            entry["bitlocker"] = bitlocker_info(view)
             try:
-                fs = open_fs(kind, view)
-                entry["label"] = volume_label(kind, fs)
-                if kind == "ntfs":
-                    entry["windows"] = has_windows(fs)
-                    entry["shadowCopies"] = shadow_copies(view, vid)
-                if kind == "fat" and hasattr(fs, "get_file_system_format"):
-                    entry["fsDetail"] = {1: "exFAT", 2: "FAT12", 3: "FAT16", 4: "FAT32"}.get(fs.get_file_system_format())
-                entry["readable"] = True
-            except Exception as e:
-                entry["error"] = str(e).splitlines()[0][:300]
-        elif kind == "apfs":
-            try:
-                c = open_fs("apfs", view)
-                entry["apfsVolumes"] = []
-                for i in range(c.get_number_of_volumes()):
-                    av = c.get_volume(i)
-                    entry["apfsVolumes"].append({"id": f"{vid}.v{i}", "name": av.get_name(), "locked": bool(av.is_locked())})
-                entry["readable"] = True
-            except Exception as e:
-                entry["error"] = str(e).splitlines()[0][:300]
-        elif kind == "bitlocker":
-            entry["error"] = "BitLocker-encrypted. Unlocking is not supported yet."
+                view = bitlocker_view(view, vid)
+                entry["bitlocker"]["locked"] = False
+                kind = sniff_fs(view)
+            except Locked as e:
+                entry["error"] = str(e)
+                result.append(entry)
+                continue
+        describe_fs(kind, view, vid, entry)
         result.append(entry)
     return scheme, result
 
@@ -393,37 +506,47 @@ def shadow_copies(view, vid):
 
 
 def open_volume(disk, vol_id):
-    """(kind, fs) for a volume id: "p2", "whole", an APFS volume "p2.v0", or shadow copy "p2.s1"."""
-    base, _, sub = vol_id.partition(".v")
-    base, _, shadow = base.partition(".s")
+    """(kind, fs) for a volume id: "p2", "whole", or below a partition: an APFS volume
+    "p2.v0", a shadow copy "p2.s1", an LVM logical volume "p3.l0". A BitLocker partition is
+    decrypted with this request's key for it."""
+    m = VOL_ID.fullmatch(vol_id or "")
+    if not m:
+        raise Fail(f"Invalid volume {vol_id}.")
+    base, sub, idx = m.group(1), m.group(2), int(m.group(3)) if m.group(3) else None
     _, vols = volumes(disk)
     match = [v for v in vols if v[0] == base]
     if not match:
         raise Fail(f"No volume {vol_id} in this image.")
     _, off, size, _, _ = match[0]
     view = Sub(disk, off, size)
-    if shadow != "":
+    if sniff_fs(view) == "bitlocker":
+        view = bitlocker_view(view, base)
+    if sub == "s":
         import pyvshadow
         vss = pyvshadow.volume()
         vss.open_file_object(view)
-        idx = int(shadow)
         if idx >= vss.get_number_of_stores():
             raise Fail(f"No shadow copy {idx} on {base}.")
         st = vss.get_store(idx)
         view = Handle(st, st.get_volume_size())
+    elif sub == "l":
+        _, lvs = lvm_volumes(view)
+        if idx >= len(lvs):
+            raise Fail(f"No logical volume {idx} on {base}.")
+        view = Handle(lvs[idx], lvs[idx].get_size())
     kind = sniff_fs(view)
-    if kind == "bitlocker":
-        raise Fail("This volume is BitLocker-encrypted. Unlocking is not supported yet.")
+    if kind is None:
+        raise Fail("No file system this reader knows was found on this volume.")
     fs = open_fs(kind, view)
     global FAT_VIEW, FAT_IS_EXFAT
     if kind == "fat":
         FAT_VIEW, FAT_IS_EXFAT = view, fs.get_file_system_format() == 1
     if kind == "apfs":
-        if sub == "":
+        if sub != "v":
             raise Fail("Choose one of the APFS container's volumes.")
-        av = fs.get_volume(int(sub))
+        av = fs.get_volume(idx)
         if av.is_locked():
-            raise Fail("This APFS volume is encrypted. Unlocking is not supported yet.")
+            raise Fail("This APFS volume is encrypted. Unlocking APFS is not supported yet.")
         return "apfs", av
     return kind, fs
 
@@ -515,10 +638,35 @@ def is_link(kind, e):
     return False
 
 
+def fn_attr(e):
+    """(name, parent record) from an NTFS entry's $FILE_NAME attributes, preferring the
+    long name to the 8.3 one. Unused (deleted) records only have their name here."""
+    best = None
+    try:
+        for i in range(e.get_number_of_attributes()):
+            a = e.get_attribute(i)
+            if type(a).__name__ != "file_name_attribute":
+                continue
+            cand = (a.get_name(), a.get_parent_file_reference() & 0xFFFFFFFFFFFF, a.get_name_space())
+            if best is None or (best[2] == 2 and cand[2] != 2):
+                best = cand
+    except Exception:
+        return None
+    return (best[0], best[1]) if best else None
+
+
+def ntfs_name(e):
+    n = e.get_name()
+    if n:
+        return n
+    fn = fn_attr(e)
+    return fn[0] if fn else ""
+
+
 def summary(kind, e):
     d = is_dir(kind, e)
     out = {
-        "name": e.get_name() or "",
+        "name": (ntfs_name(e) if kind == "ntfs" else e.get_name()) or "",
         "type": "dir" if d else "link" if is_link(kind, e) else "file",
         "size": 0 if d else (e.get_size() or 0),
         "modified": iso(e, "modification_time"),
@@ -600,6 +748,67 @@ def stream_of(kind, e, name):
     return s
 
 
+def entry_for(kind, fs, req):
+    """The entry a request names: by path, or on NTFS by MFT record ("mft"), which is how
+    deleted files are reached."""
+    if req.get("mft") is not None:
+        if kind != "ntfs":
+            raise Fail("MFT records exist only on NTFS.")
+        try:
+            return fs.get_file_entry(int(req["mft"]))
+        except Exception:
+            raise Fail(f"No MFT record {req['mft']}.")
+    return get_entry(kind, fs, req.get("path"))
+
+
+def record_path(fs, idx, cache, depth=0):
+    """Folder path of an MFT record, rebuilt from $FILE_NAME parent references."""
+    if idx == 5:
+        return ""
+    if idx in cache:
+        return cache[idx]
+    if depth > 64:
+        return "/…"
+    try:
+        fn = fn_attr(fs.get_file_entry(idx))
+    except Exception:
+        fn = None
+    p = f"{record_path(fs, fn[1], cache, depth + 1)}/{fn[0]}" if fn else f"/<record {idx}>"
+    cache[idx] = p
+    return p
+
+
+def cmd_deleted(kind, fs, req):
+    """Scans MFT records [offset, offset + scan) for unused records that still have a name:
+    deleted files and folders. Their data may since have been overwritten."""
+    if kind != "ntfs":
+        raise Fail("Deleted files can be listed on NTFS volumes.")
+    total = fs.get_number_of_file_entries()
+    start = max(0, int(req.get("offset") or 0))
+    end = min(total, start + max(1, min(int(req.get("scan") or 20000), 200000)))
+    cache, out = {}, []
+    for i in range(max(start, 16), end):  # records 0-15 are NTFS's own
+        try:
+            e = fs.get_file_entry(i)
+            if e.is_allocated():
+                continue
+            fn = fn_attr(e)
+        except Exception:
+            continue
+        if not fn or not fn[0]:
+            continue
+        row = summary(kind, e)
+        row["name"] = fn[0]
+        row["mft"] = i
+        row["folder"] = record_path(fs, fn[1], cache) or "/"
+        try:
+            row["parentAllocated"] = bool(fs.get_file_entry(fn[1]).is_allocated())
+        except Exception:
+            row["parentAllocated"] = False
+        out.append(row)
+    return {"total": total, "offset": start, "next": end, "entries": out}
+
+
 def cmd_list(kind, fs, req):
     e = get_entry(kind, fs, req.get("path"))
     if not is_dir(kind, e):
@@ -625,7 +834,7 @@ def cmd_list(kind, fs, req):
 
 
 def cmd_read(kind, fs, req):
-    e = get_entry(kind, fs, req.get("path"))
+    e = entry_for(kind, fs, req)
     if is_dir(kind, e) and not req.get("stream"):
         raise Fail("That is a folder.")
     s = stream_of(kind, e, req.get("stream"))
@@ -665,7 +874,7 @@ def cmd_extract(kind, fs, req):
     out_dir = req["out"]
     max_files = int(req.get("maxFiles") or 10000)
     max_bytes = int(req.get("maxBytes") or 0)
-    root = get_entry(kind, fs, req.get("path"))
+    root = entry_for(kind, fs, req)
     stream = req.get("stream")
     if stream or not is_dir(kind, root):
         s = stream_of(kind, root, stream)
@@ -910,7 +1119,9 @@ def cmd_hash(disk, info):
 
 def main():
     try:
-        req = json.loads(sys.argv[1])
+        # The request arrives on stdin (it can hold BitLocker keys, which must not show in ps).
+        req = json.loads(sys.argv[1]) if len(sys.argv) > 1 else json.load(sys.stdin)
+        KEYS.update((req.get("image") or {}).get("keys") or {})
         disk, info = open_image(req.get("image") or {})
         cmd = req.get("cmd")
         if cmd == "info":
@@ -920,14 +1131,16 @@ def main():
             emit(info)
         elif cmd == "hash":
             emit(cmd_hash(disk, info))
-        elif cmd in ("list", "stat", "read", "extract", "extract_profile"):
+        elif cmd in ("list", "stat", "read", "extract", "extract_profile", "deleted"):
             kind, fs = open_volume(disk, req.get("volume") or "whole")
             if cmd == "list":
                 emit({"fs": kind, **cmd_list(kind, fs, req)})
             elif cmd == "stat":
-                emit({"fs": kind, "entry": details(kind, get_entry(kind, fs, req.get("path")))})
+                emit({"fs": kind, "entry": details(kind, entry_for(kind, fs, req))})
             elif cmd == "read":
                 emit(cmd_read(kind, fs, req))
+            elif cmd == "deleted":
+                emit({"fs": kind, **cmd_deleted(kind, fs, req)})
             elif cmd == "extract_profile":
                 emit({"done": cmd_extract_profile(kind, fs, req)})
             else:

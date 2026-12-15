@@ -1,0 +1,827 @@
+{
+ "name": "linux",
+ "description": "What the Linux collector's -A run copies (linux_artifacts.sh), read from an offline Linux root file system, into LinuxArtifacts/Files/<absolute path>. Logs go to Log Analysis. scripts/check-evidence-profiles.ts checks every destination.",
+ "detect": "etc/passwd",
+ "rules": [
+  {
+   "label": "System configuration",
+   "src": "etc/os-release",
+   "dest": "LinuxArtifacts/Files/etc/os-release"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/hostname",
+   "dest": "LinuxArtifacts/Files/etc/hostname"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/hosts",
+   "dest": "LinuxArtifacts/Files/etc/hosts"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/resolv\\.conf",
+   "dest": "LinuxArtifacts/Files/etc/resolv.conf"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/fstab",
+   "dest": "LinuxArtifacts/Files/etc/fstab"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/timezone",
+   "dest": "LinuxArtifacts/Files/etc/timezone"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/environment",
+   "dest": "LinuxArtifacts/Files/etc/environment"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/login\\.defs",
+   "dest": "LinuxArtifacts/Files/etc/login.defs"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/nsswitch\\.conf",
+   "dest": "LinuxArtifacts/Files/etc/nsswitch.conf"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/hosts\\.allow",
+   "dest": "LinuxArtifacts/Files/etc/hosts.allow"
+  },
+  {
+   "label": "System configuration",
+   "src": "etc/hosts\\.deny",
+   "dest": "LinuxArtifacts/Files/etc/hosts.deny"
+  },
+  {
+   "label": "Accounts",
+   "src": "etc/passwd",
+   "dest": "LinuxArtifacts/Files/etc/passwd"
+  },
+  {
+   "label": "Accounts",
+   "src": "etc/group",
+   "dest": "LinuxArtifacts/Files/etc/group"
+  },
+  {
+   "label": "Accounts",
+   "src": "etc/shadow",
+   "dest": "LinuxArtifacts/Files/etc/shadow"
+  },
+  {
+   "label": "Accounts",
+   "src": "etc/gshadow",
+   "dest": "LinuxArtifacts/Files/etc/gshadow"
+  },
+  {
+   "label": "Accounts",
+   "src": "etc/sudoers",
+   "dest": "LinuxArtifacts/Files/etc/sudoers"
+  },
+  {
+   "label": "Accounts and PAM",
+   "src": "etc/sudoers\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/sudoers.d/{rest}"
+  },
+  {
+   "label": "Accounts and PAM",
+   "src": "etc/pam\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/pam.d/{rest}"
+  },
+  {
+   "label": "Accounts and PAM",
+   "src": "etc/security/**",
+   "dest": "LinuxArtifacts/Files/etc/security/{rest}"
+  },
+  {
+   "label": "Login records",
+   "src": "var/log/wtmp",
+   "dest": "LinuxArtifacts/Files/var/log/wtmp"
+  },
+  {
+   "label": "Login records",
+   "src": "var/log/wtmp\\.1",
+   "dest": "LinuxArtifacts/Files/var/log/wtmp.1"
+  },
+  {
+   "label": "Login records",
+   "src": "var/log/btmp",
+   "dest": "LinuxArtifacts/Files/var/log/btmp"
+  },
+  {
+   "label": "Login records",
+   "src": "var/log/btmp\\.1",
+   "dest": "LinuxArtifacts/Files/var/log/btmp.1"
+  },
+  {
+   "label": "SSH",
+   "src": "etc/ssh/sshd_config",
+   "dest": "LinuxArtifacts/Files/etc/ssh/sshd_config"
+  },
+  {
+   "label": "SSH",
+   "src": "etc/ssh/sshd_config\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/ssh/sshd_config.d/{rest}"
+  },
+  {
+   "label": "SSH",
+   "src": "etc/ssh/ssh_config",
+   "dest": "LinuxArtifacts/Files/etc/ssh/ssh_config"
+  },
+  {
+   "label": "Cron",
+   "src": "etc/crontab",
+   "dest": "LinuxArtifacts/Files/etc/crontab"
+  },
+  {
+   "label": "Cron",
+   "src": "etc/anacrontab",
+   "dest": "LinuxArtifacts/Files/etc/anacrontab"
+  },
+  {
+   "label": "Cron / at",
+   "src": "etc/cron\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/cron.d/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "etc/cron\\.hourly/**",
+   "dest": "LinuxArtifacts/Files/etc/cron.hourly/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "etc/cron\\.daily/**",
+   "dest": "LinuxArtifacts/Files/etc/cron.daily/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "etc/cron\\.weekly/**",
+   "dest": "LinuxArtifacts/Files/etc/cron.weekly/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "etc/cron\\.monthly/**",
+   "dest": "LinuxArtifacts/Files/etc/cron.monthly/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "var/spool/cron/**",
+   "dest": "LinuxArtifacts/Files/var/spool/cron/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "var/spool/at/**",
+   "dest": "LinuxArtifacts/Files/var/spool/at/{rest}"
+  },
+  {
+   "label": "Cron / at",
+   "src": "var/spool/anacron/**",
+   "dest": "LinuxArtifacts/Files/var/spool/anacron/{rest}"
+  },
+  {
+   "label": "systemd",
+   "src": "etc/systemd/system/**",
+   "dest": "LinuxArtifacts/Files/etc/systemd/system/{rest}"
+  },
+  {
+   "label": "systemd",
+   "src": "etc/systemd/user/**",
+   "dest": "LinuxArtifacts/Files/etc/systemd/user/{rest}"
+  },
+  {
+   "label": "systemd",
+   "src": "usr/local/lib/systemd/**",
+   "dest": "LinuxArtifacts/Files/usr/local/lib/systemd/{rest}"
+  },
+  {
+   "label": "systemd",
+   "src": "etc/systemd/system-generators/**",
+   "dest": "LinuxArtifacts/Files/etc/systemd/system-generators/{rest}"
+  },
+  {
+   "label": "systemd",
+   "src": "usr/local/lib/systemd/system-generators/**",
+   "dest": "LinuxArtifacts/Files/usr/local/lib/systemd/system-generators/{rest}"
+  },
+  {
+   "label": "SysV init scripts",
+   "src": "etc/init\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/init.d/{rest}"
+  },
+  {
+   "label": "rc.local",
+   "src": "etc/rc\\.local",
+   "dest": "LinuxArtifacts/Files/etc/rc.local"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/profile",
+   "dest": "LinuxArtifacts/Files/etc/profile"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/bash\\.bashrc",
+   "dest": "LinuxArtifacts/Files/etc/bash.bashrc"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/bashrc",
+   "dest": "LinuxArtifacts/Files/etc/bashrc"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/zshrc",
+   "dest": "LinuxArtifacts/Files/etc/zshrc"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/zsh/zshrc",
+   "dest": "LinuxArtifacts/Files/etc/zsh/zshrc"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/zsh/zprofile",
+   "dest": "LinuxArtifacts/Files/etc/zsh/zprofile"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/ld\\.so\\.preload",
+   "dest": "LinuxArtifacts/Files/etc/ld.so.preload"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/ld\\.so\\.conf",
+   "dest": "LinuxArtifacts/Files/etc/ld.so.conf"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/modules",
+   "dest": "LinuxArtifacts/Files/etc/modules"
+  },
+  {
+   "label": "Startup / loader configuration",
+   "src": "etc/sysctl\\.conf",
+   "dest": "LinuxArtifacts/Files/etc/sysctl.conf"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/profile\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/profile.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/ld\\.so\\.conf\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/ld.so.conf.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/modules-load\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/modules-load.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/modprobe\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/modprobe.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/udev/rules\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/udev/rules.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/xdg/autostart/**",
+   "dest": "LinuxArtifacts/Files/etc/xdg/autostart/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/update-motd\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/update-motd.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/apt/apt\\.conf\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/apt/apt.conf.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/yum/pluginconf\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/yum/pluginconf.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/logrotate\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/logrotate.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/polkit-1/rules\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/polkit-1/rules.d/{rest}"
+  },
+  {
+   "label": "Persistence locations",
+   "src": "etc/sysctl\\.d/**",
+   "dest": "LinuxArtifacts/Files/etc/sysctl.d/{rest}"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.bash_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.bash_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.zsh_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.zsh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.sh_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.sh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.ksh_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.ksh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.local/share/fish/fish_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.local/share/fish/fish_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.python_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.python_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.mysql_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.mysql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.psql_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.psql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.sqlite_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.sqlite_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.node_repl_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.node_repl_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.rediscli_history",
+   "dest": "LinuxArtifacts/Files/home/{u}/.rediscli_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.lesshst",
+   "dest": "LinuxArtifacts/Files/home/{u}/.lesshst"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.viminfo",
+   "dest": "LinuxArtifacts/Files/home/{u}/.viminfo"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.wget-hsts",
+   "dest": "LinuxArtifacts/Files/home/{u}/.wget-hsts"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.bashrc",
+   "dest": "LinuxArtifacts/Files/home/{u}/.bashrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.bash_profile",
+   "dest": "LinuxArtifacts/Files/home/{u}/.bash_profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.bash_login",
+   "dest": "LinuxArtifacts/Files/home/{u}/.bash_login"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.bash_logout",
+   "dest": "LinuxArtifacts/Files/home/{u}/.bash_logout"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.profile",
+   "dest": "LinuxArtifacts/Files/home/{u}/.profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.zshrc",
+   "dest": "LinuxArtifacts/Files/home/{u}/.zshrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.zprofile",
+   "dest": "LinuxArtifacts/Files/home/{u}/.zprofile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.zlogin",
+   "dest": "LinuxArtifacts/Files/home/{u}/.zlogin"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.zshenv",
+   "dest": "LinuxArtifacts/Files/home/{u}/.zshenv"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.config/fish/config\\.fish",
+   "dest": "LinuxArtifacts/Files/home/{u}/.config/fish/config.fish"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.selected_editor",
+   "dest": "LinuxArtifacts/Files/home/{u}/.selected_editor"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.gitconfig",
+   "dest": "LinuxArtifacts/Files/home/{u}/.gitconfig"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.git-credentials",
+   "dest": "LinuxArtifacts/Files/home/{u}/.git-credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.netrc",
+   "dest": "LinuxArtifacts/Files/home/{u}/.netrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.pgpass",
+   "dest": "LinuxArtifacts/Files/home/{u}/.pgpass"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.my\\.cnf",
+   "dest": "LinuxArtifacts/Files/home/{u}/.my.cnf"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.aws/credentials",
+   "dest": "LinuxArtifacts/Files/home/{u}/.aws/credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.aws/config",
+   "dest": "LinuxArtifacts/Files/home/{u}/.aws/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.kube/config",
+   "dest": "LinuxArtifacts/Files/home/{u}/.kube/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "home/(?P<u>[^\\\\]+)/\\.docker/config\\.json",
+   "dest": "LinuxArtifacts/Files/home/{u}/.docker/config.json"
+  },
+  {
+   "label": "SSH keys",
+   "src": "home/(?P<u>[^\\\\]+)/\\.ssh/(?P<f>authorized_keys2?|known_hosts|config|[^\\\\]+\\.pub)",
+   "dest": "LinuxArtifacts/Files/home/{u}/.ssh/{f}"
+  },
+  {
+   "label": "User autostart",
+   "src": "home/(?P<u>[^\\\\]+)/\\.config/autostart/**",
+   "dest": "LinuxArtifacts/Files/home/{u}/.config/autostart/{rest}"
+  },
+  {
+   "label": "User systemd units",
+   "src": "home/(?P<u>[^\\\\]+)/\\.config/systemd/user/**",
+   "dest": "LinuxArtifacts/Files/home/{u}/.config/systemd/user/{rest}"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.bash_history",
+   "dest": "LinuxArtifacts/Files/root/.bash_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.zsh_history",
+   "dest": "LinuxArtifacts/Files/root/.zsh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.sh_history",
+   "dest": "LinuxArtifacts/Files/root/.sh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.ksh_history",
+   "dest": "LinuxArtifacts/Files/root/.ksh_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.history",
+   "dest": "LinuxArtifacts/Files/root/.history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.local/share/fish/fish_history",
+   "dest": "LinuxArtifacts/Files/root/.local/share/fish/fish_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.python_history",
+   "dest": "LinuxArtifacts/Files/root/.python_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.mysql_history",
+   "dest": "LinuxArtifacts/Files/root/.mysql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.psql_history",
+   "dest": "LinuxArtifacts/Files/root/.psql_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.sqlite_history",
+   "dest": "LinuxArtifacts/Files/root/.sqlite_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.node_repl_history",
+   "dest": "LinuxArtifacts/Files/root/.node_repl_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.rediscli_history",
+   "dest": "LinuxArtifacts/Files/root/.rediscli_history"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.lesshst",
+   "dest": "LinuxArtifacts/Files/root/.lesshst"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.viminfo",
+   "dest": "LinuxArtifacts/Files/root/.viminfo"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.wget-hsts",
+   "dest": "LinuxArtifacts/Files/root/.wget-hsts"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.bashrc",
+   "dest": "LinuxArtifacts/Files/root/.bashrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.bash_profile",
+   "dest": "LinuxArtifacts/Files/root/.bash_profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.bash_login",
+   "dest": "LinuxArtifacts/Files/root/.bash_login"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.bash_logout",
+   "dest": "LinuxArtifacts/Files/root/.bash_logout"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.profile",
+   "dest": "LinuxArtifacts/Files/root/.profile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.zshrc",
+   "dest": "LinuxArtifacts/Files/root/.zshrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.zprofile",
+   "dest": "LinuxArtifacts/Files/root/.zprofile"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.zlogin",
+   "dest": "LinuxArtifacts/Files/root/.zlogin"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.zshenv",
+   "dest": "LinuxArtifacts/Files/root/.zshenv"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.config/fish/config\\.fish",
+   "dest": "LinuxArtifacts/Files/root/.config/fish/config.fish"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.selected_editor",
+   "dest": "LinuxArtifacts/Files/root/.selected_editor"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.gitconfig",
+   "dest": "LinuxArtifacts/Files/root/.gitconfig"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.git-credentials",
+   "dest": "LinuxArtifacts/Files/root/.git-credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.netrc",
+   "dest": "LinuxArtifacts/Files/root/.netrc"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.pgpass",
+   "dest": "LinuxArtifacts/Files/root/.pgpass"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.my\\.cnf",
+   "dest": "LinuxArtifacts/Files/root/.my.cnf"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.aws/credentials",
+   "dest": "LinuxArtifacts/Files/root/.aws/credentials"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.aws/config",
+   "dest": "LinuxArtifacts/Files/root/.aws/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.kube/config",
+   "dest": "LinuxArtifacts/Files/root/.kube/config"
+  },
+  {
+   "label": "User artifacts",
+   "src": "root/\\.docker/config\\.json",
+   "dest": "LinuxArtifacts/Files/root/.docker/config.json"
+  },
+  {
+   "label": "SSH keys",
+   "src": "root/\\.ssh/(?P<f>authorized_keys2?|known_hosts|config|[^\\\\]+\\.pub)",
+   "dest": "LinuxArtifacts/Files/root/.ssh/{f}"
+  },
+  {
+   "label": "User autostart",
+   "src": "root/\\.config/autostart/**",
+   "dest": "LinuxArtifacts/Files/root/.config/autostart/{rest}"
+  },
+  {
+   "label": "User systemd units",
+   "src": "root/\\.config/systemd/user/**",
+   "dest": "LinuxArtifacts/Files/root/.config/systemd/user/{rest}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>auth\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>secure[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>syslog[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>messages[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>kern\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>cron[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/audit/(?P<f>audit\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/audit/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>dpkg\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/apt/(?P<f>history\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/apt/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>yum\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>dnf\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>dnf\\.rpm\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>cloud\\-init\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>cloud\\-init\\-output\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/nginx/(?P<f>[^\\\\]*access[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/nginx/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/nginx/(?P<f>[^\\\\]*error[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/nginx/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/apache2/(?P<f>[^\\\\]*access[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/apache2/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/apache2/(?P<f>[^\\\\]*error[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/apache2/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/httpd/(?P<f>[^\\\\]*access[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/httpd/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/httpd/(?P<f>[^\\\\]*error[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/httpd/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/mysql/(?P<f>error\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/mysql/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>fail2ban\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  },
+  {
+   "label": "Logs",
+   "src": "var/log/(?P<f>ufw\\.log[^\\\\]*)",
+   "dest": "LinuxArtifacts/Files/var/log/{f}"
+  }
+ ]
+}

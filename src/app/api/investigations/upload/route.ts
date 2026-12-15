@@ -5,6 +5,7 @@ import { AuthError } from "@/lib/auth/api-guard";
 import { uploadMetadataSchema } from "@/lib/schemas/upload";
 import { UploadValidationError } from "@/lib/upload/zip";
 import { ingestInvestigationZip, MAX_INVESTIGATION_ZIP_BYTES } from "@/lib/upload/ingest-investigation";
+import { queueCollectorStore, stageBuffer } from "@/lib/evidence/collector-store";
 import { canAccessOrg } from "@/lib/auth/org-access";
 import { assertTokenCase, bindTokenHost, recordTokenUse, requireUploadAuth } from "@/lib/auth/upload-token";
 
@@ -61,8 +62,9 @@ export async function POST(request: NextRequest) {
     }
     assertTokenCase(auth, kase.id);
 
+    const zipBuffer = Buffer.from(await upload.arrayBuffer());
     const ingested = await ingestInvestigationZip({
-      buffer: Buffer.from(await upload.arrayBuffer()),
+      buffer: zipBuffer,
       archiveName: upload.name,
       archiveSize: upload.size,
       caseId: kase.id,
@@ -77,8 +79,17 @@ export async function POST(request: NextRequest) {
 
     await recordTokenUse(auth, request, "investigation", { investigationId: ingested.investigationId, hostname: ingested.hostname, archiveSha256: ingested.archiveSha256 });
 
+    // A collector upload (token) is also kept in the case's Evidence Store.
+    let evidenceStore: Awaited<ReturnType<typeof queueCollectorStore>> | undefined;
+    if (auth.token) {
+      const staged = await stageBuffer(kase.organizationId, zipBuffer).catch(() => null);
+      evidenceStore = staged
+        ? await queueCollectorStore(request, auth, kase, ingested.hostname, [{ rel: upload.name.replace(/[\/\\]/g, "_") || "investigation.zip", path: staged, move: true }], BigInt(zipBuffer.length), "the investigation archive")
+        : { queued: false, reason: "No Evidence Store storage source has room for the archive." };
+    }
+
     return NextResponse.json(
-      ingested.response,
+      evidenceStore ? { ...ingested.response, evidence_store: evidenceStore } : ingested.response,
       { status: 201 }
     );
   } catch (error) {

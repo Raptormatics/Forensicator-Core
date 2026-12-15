@@ -250,6 +250,8 @@ build_libyal libfsfat   20260826  experimental  c9cc019b5e45944526aff44594475ea0
 build_libyal libfshfs   20260922  experimental  44e2b92fb9f6e54074615eabeb6908473eb20f00cfd05ca638802ad794c6a067  pyfshfs
 build_libyal libfsapfs  20261030  experimental  c727d23197af3f2c9e39618545c4719366633a666725b83be2a3214a48a11df5  pyfsapfs
 build_libyal libvshadow  20260714  alpha         7e5a044f890097be8c401d91ef61322c31fe38e3c1fd3ae0973174d6c7569bd0  pyvshadow
+build_libyal libvslvm    20260901  experimental  9fd078e32a9f8d93409c846c732144e163f4540b68ff3e456080c2aa056670bb  pyvslvm
+build_libyal libbde      20260916  alpha         22a27c81f7e8a513235c18d642889b690fefd34aa5ee687929103be62246da68  pybde
 
 if [[ ! -x "${APP_DIR}/.venvs/winartifacts/bin/python3" ]]; then
   echo "==> Creating Windows Artifact Analysis venv"

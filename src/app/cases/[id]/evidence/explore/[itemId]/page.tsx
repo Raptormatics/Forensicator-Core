@@ -15,7 +15,7 @@ import {
 import { formatBytes } from "@/lib/evidence/client-upload";
 import { EvidenceJobs } from "@/components/evidence/evidence-jobs";
 import { BytePreview, decodeBase64, type PreviewChunk } from "@/components/evidence/byte-preview";
-import { FORMAT_LABEL, FS_LABEL, volumeName, type ImageInfo, type ImageVerify, type ImageVolume } from "@/components/evidence/image-summary";
+import { FORMAT_LABEL, FS_LABEL, OS_LABEL, volumeName, type ImageInfo, type ImageVerify, type ImageVolume } from "@/components/evidence/image-summary";
 
 type Entry = {
   name: string; type: "dir" | "file" | "link"; size: number; modified: string | null; created: string | null; accessed: string | null;
@@ -47,9 +47,13 @@ export default function DiskExplorerPage() {
   const [image, setImage] = useState<{ item: { name: string; sizeBytes: string; storage: string }; info: ImageInfo; verify: ImageVerify | null; closed: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const volumes = image?.info.volumes ?? [];
-  const firstReadable = volumes.find((v) => v.readable && !v.apfsVolumes)?.id ?? volumes.find((v) => v.apfsVolumes?.length)?.apfsVolumes?.[0]?.id ?? null;
+  // The first volume holding a file system: a partition, else an LVM logical volume or APFS volume.
+  const firstReadable = volumes.find((v) => v.readable && !v.apfsVolumes && v.fs !== "lvm")?.id
+    ?? volumes.flatMap((v) => v.logicalVolumes ?? []).find((l) => l.readable)?.id
+    ?? volumes.find((v) => v.apfsVolumes?.length)?.apfsVolumes?.find((a) => !a.locked)?.id ?? null;
   const volume = search.get("volume") ?? firstReadable;
   const path = search.get("path") ?? "/";
+  const deletedView = search.get("deleted") === "1";
 
   const [listing, setListing] = useState<{ total: number; entries: Entry[]; sorted: boolean } | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -71,12 +75,12 @@ export default function DiskExplorerPage() {
     });
   }, [itemId]);
 
-  const navigate = useCallback((v: string, p: string) => {
-    router.push(`/cases/${caseId}/evidence/explore/${itemId}?volume=${encodeURIComponent(v)}&path=${encodeURIComponent(p)}`);
+  const navigate = useCallback((v: string, p: string, deleted = false) => {
+    router.push(`/cases/${caseId}/evidence/explore/${itemId}?volume=${encodeURIComponent(v)}&path=${encodeURIComponent(p)}${deleted ? "&deleted=1" : ""}`);
   }, [router, caseId, itemId]);
 
   const list = useCallback(async (off: number, flt: string) => {
-    if (!volume) return;
+    if (!volume || deletedView) return;
     setLoading(true); setListError(null);
     const q = new URLSearchParams({ volume, path, offset: String(off), limit: String(PAGE), filter: flt });
     const res = await fetch(`/api/evidence/items/${itemId}/image/list?${q}`);
@@ -84,7 +88,7 @@ export default function DiskExplorerPage() {
     setLoading(false);
     if (!res.ok) { setListError(body.error ?? "Could not read this folder."); setListing(null); return; }
     setListing(body); setOffset(off);
-  }, [itemId, volume, path]);
+  }, [itemId, volume, path, deletedView]);
 
   useEffect(() => { setSelected(null); setDetail(null); setPreview(null); setFilter(""); setAppliedFilter(""); setGoto(path); list(0, ""); }, [list, path]);
 
@@ -125,7 +129,10 @@ export default function DiskExplorerPage() {
   const crumbs = path.split("/").filter(Boolean);
   const vol: ImageVolume | undefined = volumes.find((v) => v.id === volume?.split(".")[0]);
   const shadow = vol?.shadowCopies?.find((s) => s.id === volume);
-  const fsName = vol ? (vol.fsDetail ?? FS_LABEL[vol.fs ?? ""] ?? vol.fs ?? "") : "";
+  const lv = vol?.logicalVolumes?.find((l) => l.id === volume);
+  const fsOf = lv ?? vol;
+  const fsName = fsOf ? (fsOf.fsDetail ?? FS_LABEL[fsOf.fs ?? ""] ?? fsOf.fs ?? "") : "";
+  const canDeleted = (lv ?? vol)?.fs === "ntfs" && !volume?.includes(".v");
 
   return (
     <div className="p-6 space-y-4">
@@ -152,12 +159,26 @@ export default function DiskExplorerPage() {
           <p className="text-[11px] uppercase tracking-wide text-zinc-500 mb-1">{image.info.partitionScheme === "none" ? "Volume" : `Partitions (${image.info.partitionScheme.toUpperCase()})`}</p>
           {volumes.map((v) => (
             <div key={v.id}>
-              <button disabled={!v.readable || !!v.apfsVolumes} onClick={() => navigate(v.id, "/")} title={v.error ?? v.type ?? undefined}
-                className={`w-full text-left rounded px-2 py-1.5 text-xs ${volume === v.id ? "bg-zinc-800 text-zinc-100" : v.readable ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-600 cursor-not-allowed"}`}>
-                <div>{volumeName(v)}</div>
-                <div className="text-[11px] text-zinc-500">{v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
+              <button disabled={!v.readable || !!v.apfsVolumes || v.fs === "lvm"} onClick={() => navigate(v.id, "/")} title={v.error ?? v.type ?? undefined}
+                className={`w-full text-left rounded px-2 py-1.5 text-xs ${volume === v.id && !deletedView ? "bg-zinc-800 text-zinc-100" : v.readable && v.fs !== "lvm" ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-500 cursor-default"}`}>
+                <div>{volumeName(v)}{v.os ? <span className="text-sky-400"> · {OS_LABEL[v.os]}</span> : null}</div>
+                <div className="text-[11px] text-zinc-500">{v.bitlocker ? `BitLocker (${v.bitlocker.locked ? "locked" : "unlocked"}) · ` : ""}{v.fs === "lvm" ? `LVM volume group${v.label ? ` ${v.label}` : ""}` : v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
                 {v.error && <div className="text-[11px] text-amber-500">{v.error}</div>}
               </button>
+              {v.bitlocker?.locked && <Link href={`/disk-analysis/${itemId}`} className="ml-3 block px-2 text-[11px] text-teal-400 hover:text-teal-300">Unlock on the image page →</Link>}
+              {v.logicalVolumes?.map((l) => (
+                <button key={l.id} disabled={!l.readable} onClick={() => navigate(l.id, "/")} title={l.error ?? undefined}
+                  className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === l.id && !deletedView ? "bg-zinc-800 text-zinc-100" : l.readable ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-600"}`}>
+                  {l.name}{l.os ? <span className="text-sky-400"> · {OS_LABEL[l.os]}</span> : null}
+                  <span className="block text-[11px] text-zinc-500">{l.fs ? (FS_LABEL[l.fs] ?? l.fs) : "unknown"}{l.label ? ` “${l.label}”` : ""} · {formatBytes(l.size)}</span>
+                </button>
+              ))}
+              {v.fs === "ntfs" && v.readable && (
+                <button onClick={() => navigate(v.id, "/", true)} title="Unused MFT records that still have a name: files and folders deleted from this volume"
+                  className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === v.id && deletedView ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900"}`}>
+                  Deleted files
+                </button>
+              )}
               {v.shadowCopies?.map((sc) => (
                 <button key={sc.id} onClick={() => navigate(sc.id, "/")} title="Volume shadow copy: the volume as it was when the snapshot was taken"
                   className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === sc.id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900"}`}>
@@ -167,7 +188,7 @@ export default function DiskExplorerPage() {
               {v.apfsVolumes?.map((a) => (
                 <button key={a.id} disabled={a.locked} onClick={() => navigate(a.id, "/")}
                   className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === a.id ? "bg-zinc-800 text-zinc-100" : a.locked ? "text-zinc-600" : "text-zinc-300 hover:bg-zinc-900"}`}>
-                  {a.name}{a.locked ? " (encrypted)" : ""}
+                  {a.name}{a.locked ? " (encrypted)" : ""}{a.os ? <span className="text-sky-400"> · {OS_LABEL[a.os]}</span> : null}
                 </button>
               ))}
             </div>
@@ -175,7 +196,8 @@ export default function DiskExplorerPage() {
           {!firstReadable && <p className="text-xs text-zinc-500 px-2">No file system in this image can be read.</p>}
         </nav>
 
-        {/* Folder */}
+        {/* Folder, or the volume's deleted files */}
+        {deletedView && volume ? <DeletedFiles itemId={itemId} volume={volume} closed={closed} canScan={canDeleted} onCollected={(msg) => { setNotice(msg); setJobsKey((k) => k + 1); }} /> :
         <section className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <button disabled={path === "/"} onClick={() => navigate(volume!, "/" + crumbs.slice(0, -1).join("/"))} className="text-zinc-400 hover:text-zinc-100 disabled:text-zinc-700" title="Up"><ArrowUp className="h-4 w-4" /></button>
@@ -253,7 +275,7 @@ export default function DiskExplorerPage() {
               {!closed && <p className="text-[11px] text-zinc-500">Collect copies the file into the Evidence Store, hashes it, and records the image, partition and path it came from. To download a file from the image, collect it first, then download it from the store.</p>}
             </div>
           )}
-        </section>
+        </section>}
       </div>
     </div>
   );
@@ -320,5 +342,103 @@ function DetailView({ d, closed, onPreviewStream, onCollectStream }: { d: Detail
         </div>
       )}
     </div>
+  );
+}
+
+type DeletedEntry = Entry & { mft: number; folder: string; parentAllocated: boolean };
+
+/** Deleted files on an NTFS volume: unused MFT records that still have a name, scanned in
+ *  batches of 20,000 records. Their data may since have been overwritten. */
+function DeletedFiles({ itemId, volume, closed, canScan, onCollected }: { itemId: string; volume: string; closed: boolean; canScan: boolean; onCollected: (msg: string) => void }) {
+  const [rows, setRows] = useState<DeletedEntry[]>([]);
+  const [next, setNext] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const [sel, setSel] = useState<DeletedEntry | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [preview, setPreview] = useState<PreviewChunk | null>(null);
+
+  const scan = useCallback(async (from: number) => {
+    setBusy(true); setError(null);
+    const res = await fetch(`/api/evidence/items/${itemId}/image/deleted?volume=${encodeURIComponent(volume)}&offset=${from}&scan=20000`);
+    const body = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) { setError(body.error ?? "Could not scan the MFT."); return; }
+    setRows((r) => (from === 0 ? body.entries : [...r, ...body.entries]));
+    setNext(body.next); setTotal(body.total);
+  }, [itemId, volume]);
+  useEffect(() => { setRows([]); setSel(null); if (canScan) scan(0); }, [scan, canScan]);
+
+  async function pick(e: DeletedEntry) {
+    setSel(e); setDetail(null); setPreview(null);
+    const res = await fetch(`/api/evidence/items/${itemId}/image/entry?volume=${encodeURIComponent(volume)}&path=/&mft=${e.mft}`);
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) setDetail(body.entry); else setError(body.error ?? "Could not read the record.");
+  }
+  async function loadPreview(off: number) {
+    if (!sel) return;
+    const res = await fetch(`/api/evidence/items/${itemId}/image/preview?volume=${encodeURIComponent(volume)}&path=/&mft=${sel.mft}&offset=${off}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setError(body.error ?? "Could not read the file."); return; }
+    setPreview({ offset: body.offset, size: body.size, bytes: decodeBase64(body.data) });
+  }
+  async function collect() {
+    if (!sel) return;
+    const res = await fetch(`/api/evidence/items/${itemId}/image/collect`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ volume, path: "/", mft: sel.mft, folder: sel.folder }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setError(body.error ?? "Could not start collecting."); return; }
+    onCollected(`Recovering ${sel.folder === "/" ? "" : sel.folder}/${sel.name} into the Evidence Store, under "Collected from …/Deleted files".`);
+  }
+
+  if (!canScan) return <section className="text-xs text-zinc-500">Deleted files can be listed on NTFS volumes.</section>;
+  const shown = rows.filter((r) => !filter.trim() || `${r.folder}/${r.name}`.toLowerCase().includes(filter.toLowerCase()));
+  return (
+    <section className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <p className="text-sm text-zinc-200">Deleted files</p>
+        <p className="text-zinc-500">{total !== null ? `MFT records 0–${next.toLocaleString()} of ${total.toLocaleString()} scanned · ${rows.length} found` : "Scanning…"}</p>
+        {total !== null && next < total && <button disabled={busy} onClick={() => scan(next)} className="rounded-md border border-zinc-800 px-2.5 py-1 text-zinc-300 hover:border-zinc-600 disabled:opacity-50">{busy ? "Scanning…" : "Scan the next 20,000 records"}</button>}
+        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by name or folder" className="ml-auto w-56 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200" />
+      </div>
+      <p className="text-[11px] text-zinc-500">Records NTFS has marked unused. A deleted file&apos;s data stays readable only until its clusters are reused; what is shown may belong to a newer file.</p>
+      {error && <p className="text-xs text-red-400">{error}</p>}
+      <div className="rounded-lg border border-zinc-800 overflow-hidden">
+        <table className="w-full text-xs">
+          <thead className="bg-zinc-900/60 text-zinc-500"><tr><th className="px-3 py-2 text-left font-normal">Name</th><th className="px-3 py-2 text-left font-normal">Was in</th><th className="px-3 py-2 text-right font-normal">Size</th><th className="px-3 py-2 text-left font-normal">Modified</th><th className="px-3 py-2 text-right font-normal">MFT record</th></tr></thead>
+          <tbody className="divide-y divide-zinc-900">
+            {busy && rows.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-zinc-500"><Loader2 className="inline h-4 w-4 animate-spin" /></td></tr>}
+            {!busy && shown.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-zinc-500">{rows.length ? "Nothing matches the filter." : "No deleted files in the records scanned so far."}</td></tr>}
+            {shown.map((r) => (
+              <tr key={r.mft} onClick={() => pick(r)} className={`cursor-pointer ${sel?.mft === r.mft ? "bg-zinc-800/70" : "hover:bg-zinc-900"}`}>
+                <td className="px-3 py-1.5 text-zinc-300"><span className="flex items-center gap-2">{r.type === "dir" ? <Folder className="h-3.5 w-3.5 text-amber-400/60" /> : <FileIcon className="h-3.5 w-3.5 text-zinc-500" />}{r.name}</span></td>
+                <td className="px-3 py-1.5 text-zinc-500 break-all">{r.folder}{!r.parentAllocated && <span className="text-amber-500/80"> (folder deleted too)</span>}</td>
+                <td className="px-3 py-1.5 text-right text-zinc-400">{r.type === "dir" ? "" : formatBytes(r.size)}</td>
+                <td className="px-3 py-1.5 text-zinc-500 whitespace-nowrap">{when(r.modified)}</td>
+                <td className="px-3 py-1.5 text-right font-mono text-zinc-500">{r.mft}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {sel && (
+        <div className="rounded-lg border border-zinc-800 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <p className="text-sm text-zinc-100 break-all">{sel.folder === "/" ? "" : sel.folder}/{sel.name} <span className="text-xs text-red-400">deleted</span></p>
+            {detail && detail.type === "file" && (
+              <div className="flex gap-2 shrink-0">
+                <button onClick={() => loadPreview(0)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-600"><Eye className="h-3.5 w-3.5" /> Preview</button>
+                {!closed && <button onClick={collect} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-2.5 py-1 text-xs text-white hover:bg-teal-500"><Download className="h-3.5 w-3.5" /> Recover</button>}
+              </div>
+            )}
+          </div>
+          {!detail ? <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" /> : <DetailView d={detail} closed={true} onPreviewStream={() => {}} onCollectStream={() => {}} />}
+          {preview && <BytePreview chunk={preview} onPage={loadPreview} onClose={() => setPreview(null)} />}
+        </div>
+      )}
+    </section>
   );
 }
