@@ -400,3 +400,43 @@ one and will cite store items and image paths as evidence sources.
 - **Docker:** the image has no Python or libyal (like Host Artifacts' Python parsers), so the
   explorer reports that the image reader can't run. Locations in Docker are bind mounts added to
   the web and worker containers.
+
+## 14. As built (phase 3, 2026-12-17)
+
+- **Analyse image** (`POST /api/evidence/items/[itemId]/image/analyse`, job `analyse_image` in
+  `src/lib/evidence/jobs.ts`): for an NTFS volume holding `\Windows\System32\config\SYSTEM` (or
+  one of its shadow copies), `image-read.py extract_profile` copies what
+  `src/lib/evidence/profiles/windows.json` matches into the store under
+  `Analysed from <image> (<volume>) <time> UTC/`, laid out as the collector's `artifacts\`
+  folder (`WindowsArtifacts/…`, `EVTX/…`). The job then calls `sendFolderToHostArtifacts()` on
+  that folder and `sendToLog()` for each event log, and records the collection and log uploads in
+  `EvidenceJob.result` (new column). Each extracted item has `derivedFrom` (image, volume, path);
+  the image gets an `analysed` custody event. Counts against the quota like copies.
+- **Profile** `profiles/windows.json`: 52 rules, one per collector artifact (registry hives with
+  logs, Amcache, user hives, RegBack/Windows.old hives, Prefetch, LNK, Jump Lists, $MFT,
+  $LogFile, $UsnJrnl:$J, SRUM, Search, Defender, WER, Recycle Bin, Notifications, BITS,
+  Timeline, WMI repository, scheduled tasks, PCA, SetupAPI, UAL, Chromium/Firefox/WebCache,
+  RDP cache, thumbcache, PowerShell transcripts, OpenSSH, hosts, firewall log, WLAN, SCCM) plus
+  non-empty event logs. `scripts/check-evidence-profiles.ts` checks every destination against
+  `classifyCollectorPath()` (the collector-layout mirror), replacing the planned test.
+  Not extracted (as the live collector produces them, not files on disk): WMI subscriptions JSON,
+  `UsnJournal_Metadata.txt`, WSL, application artifacts, sensitive browser files (cookies, Web
+  Data). `$UsnJrnl:$J` is copied as its allocated extents only, like the collector's dump.
+  Per-file limit 8 GB (bigger files are skipped and listed in the result).
+- **Shadow copies** (libvshadow, built by `build_libyal`): listed per NTFS volume in `info`
+  (`shadowCopies`), browsable in the explorer as volume `pN.sM`, analysable on their own, and
+  with "also the registry hives of its shadow copies" their machine hives go in as
+  `Registry/Historical/VSS<n>_<time>/` (parsed as historical hives).
+- **Investigations:** the investigation ZIP intake moved into `src/lib/upload/ingest-investigation.ts`;
+  `/api/investigations/upload` (browser, collector upload tokens) and the store's new
+  `investigation` send target share it. The upload page offers "Upload a new file" (into
+  `Uploads/Investigations/<time>/`, then sent) or "From the Evidence Store", like the other
+  analyses.
+- **Also fixed:** `LnkEntry.fileSize` is BIGINT (a shortcut to a file over 2 GB failed the whole
+  LNK file).
+- **Tested** on an NTFS VHDX made on the Windows test machine with real artifacts (`reg save` hives, Prefetch,
+  LNK, Jump Lists, scheduled tasks, SetupAPI, PCA, event logs), its USN journal and one shadow
+  copy: 706 files extracted, 701/701 parsed by Host Artifacts, 5 event logs in Log Analysis, the
+  shadow copy's hosts file showing the content from before the snapshot. 405 s on a 2-vCPU VM.
+- **Phase 4 next:** Linux/macOS profiles (map `/etc`, `/home`, `/var/log` into the
+  `LinuxArtifacts/Files/` layout), BitLocker, collector push into the store, NTFS deleted entries.

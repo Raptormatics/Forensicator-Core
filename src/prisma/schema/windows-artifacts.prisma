@@ -339,7 +339,7 @@ model LnkEntry {
   creationTime     DateTime? @map("creation_time")
   accessTime       DateTime? @map("access_time")
   modificationTime DateTime? @map("modification_time")
-  fileSize         Int?      @map("file_size")
+  fileSize         BigInt?   @map("file_size") // the target's size: can exceed 2 GB
 
   driveSerialNumber String? @map("drive_serial_number") // LnkParse3 returns this as a "0x........" string, not an int
   driveType         String? @map("drive_type")

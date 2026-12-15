@@ -129,7 +129,7 @@ export async function GET(req: NextRequest, props: Params) {
       bam,
       autoruns,
       prefetch,
-      lnk,
+      lnk: lnk.map((r) => ({ ...r, fileSize: r.fileSize?.toString() ?? null })),
       jumpList,
       shellbags,
       mft: mft.map((r) => ({ ...r, fileSize: r.fileSize?.toString() ?? null })),

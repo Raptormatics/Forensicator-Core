@@ -205,7 +205,7 @@ model EvidenceJob {
   id             String   @id @default(uuid()) @db.Uuid
   caseId         String   @map("case_id") @db.Uuid
   organizationId String?  @map("organization_id") @db.Uuid
-  /// hash_linked | copy_from_location | collect | verify_image
+  /// hash_linked | copy_from_location | collect | verify_image | analyse_image
   kind           String
   /// queued | running | done | failed
   status         String   @default("queued")
@@ -216,8 +216,11 @@ model EvidenceJob {
   label          String
   totalBytes     BigInt   @default(0) @map("total_bytes")
   doneBytes      BigInt   @default(0) @map("done_bytes")
-  /// Items the job created (copy, collect).
+  /// Items the job created (copy, collect, analyse).
   resultItemIds  String[] @default([]) @map("result_item_ids") @db.Uuid
+  /// What the job produced beyond items (analyse_image: the Host Artifacts collection and
+  /// Log Analysis uploads it created, counts per artifact, what was skipped).
+  result         Json?
   error          String?
   createdById    String   @map("created_by_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")

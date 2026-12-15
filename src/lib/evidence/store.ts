@@ -148,7 +148,7 @@ export async function usageFor(scope: string): Promise<{ storedBytes: bigint; up
   const [stored, uploading, jobs] = await Promise.all([
     prisma.evidenceBlob.aggregate({ where: { scope }, _sum: { sizeBytes: true } }),
     prisma.evidenceUpload.aggregate({ where: { status: "uploading", organizationId }, _sum: { totalBytes: true } }),
-    prisma.evidenceJob.aggregate({ where: { status: { in: ["queued", "running"] }, kind: { in: ["copy_from_location", "collect"] }, organizationId }, _sum: { totalBytes: true } }),
+    prisma.evidenceJob.aggregate({ where: { status: { in: ["queued", "running"] }, kind: { in: ["copy_from_location", "collect", "analyse_image"] }, organizationId }, _sum: { totalBytes: true } }),
   ]);
   const storedBytes = stored._sum.sizeBytes ?? BigInt(0);
   const uploadingBytes = (uploading._sum.totalBytes ?? BigInt(0)) + (jobs._sum.totalBytes ?? BigInt(0));

@@ -160,14 +160,18 @@ export async function imageRequestFor(item: ItemWithFile): Promise<{ format: Ima
   return { format, segments: await imageSegments(item, format) };
 }
 
-export type ImageInfo = Record<string, unknown> & { format: ImageFormat; mediaSize: number; volumes: unknown[]; segmentNames: string[] };
+export type ImageInfo = Record<string, unknown> & { format: ImageFormat; mediaSize: number; volumes: unknown[]; segmentNames: string[]; infoVersion?: number };
+
+/** Raised when "info" learns something new (2: Windows volumes and shadow copies), so
+ *  cached info from before is read again. */
+const INFO_VERSION = 2;
 
 /** The image's format, size, partitions and file systems; cached on the item after the first
  *  read unless `refresh`. */
 export async function imageInfo(item: ItemWithFile, refresh = false): Promise<ImageInfo> {
-  if (!refresh && item.imageInfo && typeof item.imageInfo === "object") return item.imageInfo as ImageInfo;
+  if (!refresh && item.imageInfo && typeof item.imageInfo === "object" && (item.imageInfo as ImageInfo).infoVersion === INFO_VERSION) return item.imageInfo as ImageInfo;
   const req = await imageRequestFor(item);
-  const info = { ...(await runImageRead({ cmd: "info", image: req }, { timeoutMs: 120_000 })), segmentNames: req.segments.map((s) => s.name) } as ImageInfo;
+  const info = { ...(await runImageRead({ cmd: "info", image: req }, { timeoutMs: 120_000 })), segmentNames: req.segments.map((s) => s.name), infoVersion: INFO_VERSION } as ImageInfo;
   await prisma.evidenceItem.update({ where: { id: item.id }, data: { imageInfo: info as unknown as Prisma.InputJsonValue } });
   return info;
 }

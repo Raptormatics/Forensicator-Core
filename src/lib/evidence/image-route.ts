@@ -18,9 +18,9 @@ export function imageErrorResponse(e: unknown): NextResponse {
   throw e;
 }
 
-/** "p1", "whole", or an APFS volume "p2.v0". */
+/** "p1", "whole", an APFS volume "p2.v0", or a shadow copy "p2.s1". */
 export function volumeParam(raw: string | null): string | null {
-  return raw && /^(whole|p\d{1,3}(\.v\d{1,3})?)$/.test(raw) ? raw : null;
+  return raw && /^(whole|p\d{1,3}(\.[vs]\d{1,3})?)$/.test(raw) ? raw : null;
 }
 
 /** "/Users/alice": absolute, "/" separated, no "." or "..". */

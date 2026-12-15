@@ -17,6 +17,9 @@ import { getPcapDir, getRamDir, getWinArtifactsDir, getWinArtifactsMaxUploadByte
 import { getPcapQueue, getRamQueue, getWinArtifactsQueue } from "@/lib/jobs/queues";
 import { ALLOWED_OS_TYPES, getMaxBytes as getRamMaxBytes, matchedExtension } from "@/lib/ram-analysis/upload-shared";
 import { createLogUpload } from "@/lib/log-analysis/create-upload";
+import { ingestInvestigationZip, MAX_INVESTIGATION_ZIP_BYTES } from "@/lib/upload/ingest-investigation";
+import { UploadValidationError } from "@/lib/upload/zip";
+import type { AuthActor } from "@/lib/auth/api-guard";
 import { classifyForUpload } from "@/lib/windows-artifacts/collector-layout";
 import { parseCollectionManifest, verifyAgainstManifest, type ParsedCollectionManifest } from "@/lib/windows-artifacts/collection-manifest";
 import type { WinArtifactFileRole } from "@/lib/windows-artifacts/types";
@@ -25,7 +28,7 @@ import { itemFilePath, notHashedYet } from "./item-file";
 
 export type StoredItem = EvidenceItem & { blob: (EvidenceBlob & { source: EvidenceStorageSource }) | null; location?: EvidenceLocation | null };
 export type SendCase = { id: string; organizationId: string | null };
-export type SendResult = { ok: true; target: string; uploadId: string; href: string; detail?: string } | { ok: false; status: number; error: string };
+export type SendResult = { ok: true; target: string; uploadId: string; href: string; detail?: string; summary?: unknown } | { ok: false; status: number; error: string };
 
 const fail = (status: number, error: string): SendResult => ({ ok: false, status, error });
 
@@ -84,6 +87,37 @@ export async function sendToLog(item: StoredItem, kase: SendCase, actor: Custody
   if (!result.ok) return fail(result.status, result.message);
   await recordSent(item, actor, "log_analysis", result.upload.id);
   return { ok: true, target: "log_analysis", uploadId: result.upload.id, href: `/log-analysis/${result.upload.id}` };
+}
+
+// ── Investigations (the collector's findings ZIP) ────────────────────────────
+
+export async function sendToInvestigation(
+  item: StoredItem, kase: SendCase, actor: CustodyActor & { id: string }, authActor: AuthActor,
+  opts: { title?: string | null; description?: string | null; tags?: string[] },
+): Promise<SendResult> {
+  const pending = notHashedYet(item);
+  if (pending) return fail(409, pending);
+  if (!/\.zip$/i.test(item.name)) return fail(400, "Only the collector's investigation .zip can be sent to Investigations.");
+  if (item.sizeBytes > BigInt(MAX_INVESTIGATION_ZIP_BYTES)) return fail(413, "Investigation ZIPs are limited to 100 MB.");
+  try {
+    const r = await ingestInvestigationZip({
+      buffer: await fs.promises.readFile(await blobPath(item)),
+      archiveName: item.name, archiveSize: Number(item.sizeBytes),
+      caseId: kase.id, organizationId: kase.organizationId, actor: authActor,
+      title: opts.title || undefined,
+      description: [opts.description, `From the Evidence Store: ${item.name} (SHA-256 ${item.sha256})`].filter(Boolean).join("\n"),
+      formMetadata: opts.tags?.length ? { tags: opts.tags } : undefined,
+    });
+    await recordSent(item, actor, "investigation", r.investigationId, { findings: (r.response.findings as { total: number }).total });
+    return { ok: true, target: "investigation", uploadId: r.investigationId, href: `/investigations/${r.investigationId}`, detail: `${(r.response.findings as { total: number }).total} findings`, summary: r.response };
+  } catch (e) {
+    if (e instanceof UploadValidationError) {
+      const issues = (e.issues ?? []).slice(0, 5).map((i) => `${i.path}: ${i.message}`).join("; ");
+      return fail(400, `${e.message}${issues ? ` (${issues})` : ""}`);
+    }
+    if (e instanceof SyntaxError || (e as Error).name === "ZodError") return fail(400, `The archive's metadata is not valid: ${(e as Error).message}`);
+    throw e;
+  }
 }
 
 // ── PCAP Analysis ────────────────────────────────────────────────────────────

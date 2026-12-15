@@ -108,7 +108,7 @@ export function formatBytes(n: number | string | bigint): string {
 
 // ── Store → analyses ─────────────────────────────────────────────────────────
 
-export type SendResponse = { target: string; uploadId: string; href: string; detail?: string };
+export type SendResponse = { target: string; uploadId: string; href: string; detail?: string; summary?: unknown };
 
 async function post(url: string, body: unknown): Promise<SendResponse> {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -118,7 +118,7 @@ async function post(url: string, body: unknown): Promise<SendResponse> {
 }
 
 /** Sends a stored item to Log ("log"), PCAP ("pcap") or RAM ("ram") Analysis. */
-export function sendItem(itemId: string, body: { target: "log" | "pcap" | "ram"; sourceType?: string; osType?: string; hostname?: string; assetName?: string; ipAddress?: string; notes?: string }): Promise<SendResponse> {
+export function sendItem(itemId: string, body: { target: "log" | "pcap" | "ram" | "investigation"; sourceType?: string; osType?: string; hostname?: string; assetName?: string; ipAddress?: string; notes?: string; title?: string; description?: string; tags?: string[] }): Promise<SendResponse> {
   return post(`/api/evidence/items/${itemId}/send`, body);
 }
 

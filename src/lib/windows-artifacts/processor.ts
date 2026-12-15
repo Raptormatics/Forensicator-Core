@@ -499,7 +499,7 @@ export async function processWindowsArtifactFile(fileId: string, filePath: strin
               creationTime: toDate(r.creationTime),
               accessTime: toDate(r.accessTime),
               modificationTime: toDate(r.modificationTime),
-              fileSize: r.fileSize ?? undefined,
+              fileSize: r.fileSize != null ? BigInt(r.fileSize) : undefined,
               driveSerialNumber: r.driveSerialNumber ?? undefined,
               driveType: r.driveType ?? undefined,
               volumeLabel: r.volumeLabel ?? undefined,

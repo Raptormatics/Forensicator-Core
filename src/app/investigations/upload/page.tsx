@@ -7,6 +7,10 @@ import { UploadDropzone, SelectedFileCard, type ValidatedFile } from "@/componen
 import { UploadProgress, type UploadStage } from "@/components/uploads/UploadProgress";
 import { UploadSummary, UploadErrorCard, type UploadResult } from "@/components/uploads/UploadSummary";
 import { formatCaseNumber } from "@/lib/cases/case-number";
+import { EvidencePicker, EvidenceSourceToggle, type PickedItem } from "@/components/evidence/evidence-picker";
+import { formatBytes, sendItem, uploadToStore, uploadsPath } from "@/lib/evidence/client-upload";
+
+const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 
 type Phase = "case" | "select" | "details" | "uploading" | "success" | "failed";
 
@@ -35,6 +39,9 @@ export default function UploadInvestigationPage() {
 
   // ── File + form state ─────────────────────────────────────────────────────
   const [validated, setValidated] = useState<ValidatedFile | null>(null);
+  // New archives go into the case's Evidence Store first, then to Investigations from there.
+  const [source, setSource]       = useState<"new" | "store">("new");
+  const [storeItem, setStoreItem] = useState<PickedItem | null>(null);
   const [title, setTitle]         = useState("");
   const [notes, setNotes]         = useState("");
   const [tags, setTags]           = useState("");
@@ -47,7 +54,7 @@ export default function UploadInvestigationPage() {
   const [errorMsg, setErrorMsg]         = useState("");
   const [errorIssues, setErrorIssues]   = useState<Record<string, unknown> | string | null>(null);
 
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   // ── Load cases ───────────────────────────────────────────────────────────
   useEffect(() => {
@@ -94,12 +101,14 @@ export default function UploadInvestigationPage() {
 
   function handleClear() {
     setValidated(null);
+    setStoreItem(null);
     setPhase("select");
     setTitle(""); setNotes(""); setTags("");
   }
 
   function reset() {
     setValidated(null);
+    setStoreItem(null);
     setSelectedCase(null);
     setPhase("case");
     setTitle(""); setNotes(""); setTags("");
@@ -120,66 +129,41 @@ export default function UploadInvestigationPage() {
   }
 
   async function startUpload() {
-    if (!validated?.file || validated.error || !selectedCase) return;
+    if (!selectedCase) return;
+    if (source === "new" ? !validated?.file || validated.error : !storeItem) return;
     setPhase("uploading");
     setUploadPercent(0);
     setStage("uploading");
-
-    const formData = new FormData();
-    formData.append("file", validated.file);
-    formData.append("caseId", selectedCase.id);
-    if (title.trim()) formData.append("title", title.trim());
-    if (notes.trim()) formData.append("description", notes.trim());
-    const tagList = tags.split(",").map(t => t.trim()).filter(Boolean);
-    if (tagList.length) formData.append("metadata", JSON.stringify({ tags: tagList }));
-
-    const xhr = new XMLHttpRequest();
-    xhrRef.current = xhr;
-    const processingInterval = { current: null as ReturnType<typeof setInterval> | null };
-
-    xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable) {
-        const pct = Math.round((e.loaded / e.total) * 100);
-        setUploadPercent(pct);
-        if (pct === 100) {
-          setStage("extracting");
-          processingInterval.current = simulateProcessingStages();
-        }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let processing: ReturnType<typeof setInterval> | null = null;
+    try {
+      let itemId = storeItem?.id ?? "";
+      if (source === "new" && validated?.file) {
+        itemId = await uploadToStore(selectedCase.id, validated.file, uploadsPath("Investigations", validated.file.name),
+          (p) => setUploadPercent(p.total ? Math.round((p.sent / p.total) * 100) : 100), controller.signal);
       }
-    });
-    xhr.addEventListener("load", () => {
-      if (processingInterval.current) clearInterval(processingInterval.current);
-      try {
-        const data = JSON.parse(xhr.responseText);
-        if (xhr.status === 201 && data.investigation) {
-          setStage("completed");
-          setResult(data as UploadResult);
-          setPhase("success");
-        } else {
-          setErrorMsg(data.message ?? "Upload failed. Please try again.");
-          setErrorIssues(data.issues ?? null);
-          setPhase("failed");
-        }
-      } catch {
-        setErrorMsg("Unexpected server response. Please try again.");
-        setPhase("failed");
-      }
-    });
-    xhr.addEventListener("error", () => {
-      if (processingInterval.current) clearInterval(processingInterval.current);
-      setErrorMsg("Network error. Check your connection and try again.");
+      setUploadPercent(100);
+      setStage("extracting");
+      processing = simulateProcessingStages();
+      const tagList = tags.split(",").map(t => t.trim()).filter(Boolean);
+      const r = await sendItem(itemId, {
+        target: "investigation", title: title.trim() || undefined, description: notes.trim() || undefined, tags: tagList.length ? tagList : undefined,
+      });
+      setStage("completed");
+      setResult(r.summary as UploadResult);
+      setPhase("success");
+    } catch (e) {
+      if (controller.signal.aborted) { setPhase("select"); return; }
+      setErrorMsg(e instanceof Error ? e.message : "Upload failed. Please try again.");
+      setErrorIssues(null);
       setPhase("failed");
-    });
-    xhr.addEventListener("abort", () => {
-      if (processingInterval.current) clearInterval(processingInterval.current);
-      setPhase("select");
-    });
-
-    xhr.open("POST", "/api/investigations/upload");
-    xhr.send(formData);
+    } finally {
+      if (processing) clearInterval(processing);
+    }
   }
 
-  function handleCancel() { xhrRef.current?.abort(); }
+  function handleCancel() { abortRef.current?.abort(); }
 
   // ── Derived ───────────────────────────────────────────────────────────────
   const filteredCases = cases.filter(c => {
@@ -343,18 +327,30 @@ export default function UploadInvestigationPage() {
         {phase === "select" && (
           <div className="space-y-4">
             {/* Selected case banner */}
-            <CaseBanner selectedCase={selectedCase} onChangeCase={() => { setPhase("case"); setValidated(null); }} />
-            <UploadDropzone onFile={handleFileSelected} />
+            <CaseBanner selectedCase={selectedCase} onChangeCase={() => { setPhase("case"); setValidated(null); setStoreItem(null); }} />
+            <EvidenceSourceToggle value={source} onChange={setSource} />
+            {source === "store" && selectedCase ? (
+              <EvidencePicker caseId={selectedCase.id} mode="file" selectedId={storeItem?.id}
+                onPickFile={(it) => { setStoreItem(it); setValidated(null); setPhase("details"); }}
+                reject={(it) => !/\.zip$/i.test(it.name) ? "Only the collector's investigation .zip" : Number(it.sizeBytes) > MAX_ZIP_BYTES ? "Over the 100 MB limit" : null} />
+            ) : (
+              <UploadDropzone onFile={handleFileSelected} />
+            )}
           </div>
         )}
 
         {/* ── Phase: details ── */}
-        {phase === "details" && validated && (
+        {phase === "details" && (validated || storeItem) && (
           <div className="space-y-5">
             <CaseBanner selectedCase={selectedCase} />
-            <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} />
+            {validated ? <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} /> : storeItem && (
+              <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm">
+                <div className="min-w-0"><p className="truncate text-zinc-200">{storeItem.name}</p><p className="text-xs text-zinc-500">From the Evidence Store · {formatBytes(storeItem.sizeBytes)}</p></div>
+                <button onClick={handleClear} className="text-xs text-zinc-400 hover:text-zinc-200">Change</button>
+              </div>
+            )}
 
-            {!validated.error && (
+            {!validated?.error && (
               <>
                 <div className="space-y-3">
                   <div>
@@ -411,7 +407,7 @@ export default function UploadInvestigationPage() {
                 </div>
               </>
             )}
-            {validated.error && (
+            {validated?.error && (
               <button onClick={handleClear} className="w-full rounded-lg border border-zinc-700 px-4 py-2.5 text-sm text-zinc-400 hover:bg-zinc-800">
                 Choose a different file
               </button>
@@ -422,7 +418,7 @@ export default function UploadInvestigationPage() {
         {/* ── Phase: uploading ── */}
         {phase === "uploading" && (
           <div className="space-y-6">
-            <UploadProgress stage={stage} uploadPercent={uploadPercent} filename={validated?.file.name ?? ""} />
+            <UploadProgress stage={stage} uploadPercent={uploadPercent} filename={validated?.file.name ?? storeItem?.name ?? ""} />
             <button onClick={handleCancel} className="w-full rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300">
               Cancel Upload
             </button>

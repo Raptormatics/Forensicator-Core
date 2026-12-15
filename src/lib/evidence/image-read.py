@@ -10,7 +10,7 @@ this process (the caller applies a timeout).
 Usage: image-read.py '<json request>'
 
 Request:
-  {"cmd": "info" | "list" | "stat" | "read" | "extract" | "hash",
+  {"cmd": "info" | "list" | "stat" | "read" | "extract" | "extract_profile" | "hash",
    "image": {"format": "ewf" | "raw" | "vmdk" | "vhdi" | "qcow",
              "segments": [{"path": "/abs/file", "name": "disk.E01"}, ...]},
    "volume": "p1" | "p1.v0" | "whole",   (list, stat, read, extract)
@@ -19,7 +19,11 @@ Request:
    "offset": 0, "limit": 500, "filter": "", (list)
    "length": 65536,                      (read)
    "out": "/abs/dir", "maxFiles": 10000, "maxBytes": N   (extract)
+   "rules": [...], "maxFileBytes": N                     (extract_profile: see cmd_extract_profile)
   }
+
+Volumes: "p2" (a partition), "whole" (no partition table), "p2.v0" (an APFS volume in the
+container on p2), "p2.s1" (shadow copy (VSS) store 1 of the NTFS volume on p2).
 
 Output: one JSON object on stdout. "extract" and "hash" print JSON lines while they
 work ({"progress": bytes} and, for extract, one {"file": ...} per file written), then the
@@ -31,6 +35,7 @@ import base64
 import datetime
 import hashlib
 import json
+import re
 import os
 import stat as statmod
 import struct
@@ -149,6 +154,8 @@ def open_image(image):
     except (Fail, ImportError):
         raise
     except (IOError, OSError) as e:
+        if isinstance(e, PermissionError) or "ermission denied" in str(e) or "access denied" in str(e).lower():
+            raise Fail("The Forensicator service user is not allowed to read this image file (permission denied).") from e
         what = FORMAT_NAMES.get(image.get("format"), "an image")
         hint = " A segment may be missing." if len(image.get("segments") or []) != 1 or image.get("format") == "ewf" else ""
         raise Fail(f"This could not be opened as {what}: it may be damaged, incomplete or another format.{hint}") from e
@@ -334,6 +341,9 @@ def describe(disk):
             try:
                 fs = open_fs(kind, view)
                 entry["label"] = volume_label(kind, fs)
+                if kind == "ntfs":
+                    entry["windows"] = has_windows(fs)
+                    entry["shadowCopies"] = shadow_copies(view, vid)
                 if kind == "fat" and hasattr(fs, "get_file_system_format"):
                     entry["fsDetail"] = {1: "exFAT", 2: "FAT12", 3: "FAT16", 4: "FAT32"}.get(fs.get_file_system_format())
                 entry["readable"] = True
@@ -355,15 +365,52 @@ def describe(disk):
     return scheme, result
 
 
+def has_windows(fs):
+    try:
+        return fs.get_file_entry_by_path("\\Windows\\System32\\config\\SYSTEM") is not None
+    except Exception:
+        return False
+
+
+def shadow_copies(view, vid):
+    """Volume shadow copies (VSS) of an NTFS volume, oldest first."""
+    try:
+        import pyvshadow
+    except ImportError:
+        return []
+    try:
+        vss = pyvshadow.volume()
+        vss.open_file_object(view)
+    except Exception:
+        return []
+    out = []
+    for i in range(vss.get_number_of_stores()):
+        st = vss.get_store(i)
+        created = st.get_creation_time()
+        out.append({"id": f"{vid}.s{i}", "index": i, "created": created.isoformat() + "Z" if created else None,
+                    "identifier": str(st.get_identifier() or ""), "size": st.get_volume_size()})
+    return out
+
+
 def open_volume(disk, vol_id):
-    """(kind, fs) for a volume id: "p2", "whole", or an APFS volume "p2.v0"."""
+    """(kind, fs) for a volume id: "p2", "whole", an APFS volume "p2.v0", or shadow copy "p2.s1"."""
     base, _, sub = vol_id.partition(".v")
+    base, _, shadow = base.partition(".s")
     _, vols = volumes(disk)
     match = [v for v in vols if v[0] == base]
     if not match:
         raise Fail(f"No volume {vol_id} in this image.")
     _, off, size, _, _ = match[0]
     view = Sub(disk, off, size)
+    if shadow != "":
+        import pyvshadow
+        vss = pyvshadow.volume()
+        vss.open_file_object(view)
+        idx = int(shadow)
+        if idx >= vss.get_number_of_stores():
+            raise Fail(f"No shadow copy {idx} on {base}.")
+        st = vss.get_store(idx)
+        view = Handle(st, st.get_volume_size())
     kind = sniff_fs(view)
     if kind == "bitlocker":
         raise Fail("This volume is BitLocker-encrypted. Unlocking is not supported yet.")
@@ -664,6 +711,185 @@ def cmd_extract(kind, fs, req):
     return {"files": len(plan), "bytes": total, "skippedLinks": skipped}
 
 
+LITERAL = re.compile(r"(?:[\w \-]|\\[.$])+")
+
+
+class Walker:
+    """Matches profile rules against a file system. A rule's "src" is "/"-separated; each
+    segment is a regular expression matched case-insensitively against one name (named
+    groups become placeholders in "dest"), or "**" for every file below (its path is
+    {rest}). Plain-name segments are looked up directly instead of listing the folder."""
+
+    def __init__(self, kind, fs):
+        self.kind, self.fs = kind, fs
+        self.sep = "\\" if kind in ("ntfs", "fat") else "/"
+        self.children_cache = {}
+
+    def children(self, entry, path):
+        key = "/".join(path).lower()
+        if key not in self.children_cache:
+            out = []
+            for i in range(entry.get_number_of_sub_file_entries()):
+                try:
+                    c = entry.get_sub_file_entry(i)
+                    out.append((c.get_name() or "", c))
+                except Exception:
+                    continue
+            self.children_cache[key] = out
+        return self.children_cache[key]
+
+    def lookup(self, path):
+        try:
+            return self.fs.get_file_entry_by_path(self.sep + self.sep.join(path))
+        except Exception:
+            return None
+
+    def match(self, rule):
+        segs = rule["src"].split("/")  # so a segment's pattern can't use "/" (names never contain it)
+        name_re = re.compile(rule["name"], re.I) if rule.get("name") else None
+        found = []
+
+        def rec(entry, i, groups, path):
+            if i == len(segs):
+                return
+            seg = segs[i]
+            last = i == len(segs) - 1
+            if seg == "**":
+                stack = [(entry, [])]
+                while stack:
+                    e, rel = stack.pop()
+                    for name, c in self.children(e, path + rel):
+                        if name in (".", ".."):
+                            continue
+                        if is_dir(self.kind, c):
+                            stack.append((c, rel + [name]))
+                        elif not is_link(self.kind, c) and (not name_re or name_re.fullmatch(name)):
+                            found.append((c, {**groups, "rest": "/".join(rel + [name])}, path + rel + [name]))
+                return
+            candidates = []
+            if LITERAL.fullmatch(seg):
+                name = seg.replace("\\", "")
+                c = self.lookup(path + [name])
+                if c is not None:
+                    candidates = [(c.get_name() or name, c)]
+            if not candidates:
+                rx = re.compile(seg, re.I)
+                candidates = [(n, c) for n, c in self.children(entry, path) if rx.fullmatch(n)]
+                for n, c in candidates:
+                    m = rx.fullmatch(n)
+                    g = {**groups, **{k: v for k, v in m.groupdict().items() if v is not None}}
+                    self._step(c, n, g, path, last, rec, i, found, name_re)
+                return
+            for n, c in candidates:
+                self._step(c, n, groups, path, last, rec, i, found, name_re)
+
+        rec(self.fs.get_root_directory(), 0, {}, [])
+        return found
+
+    def _step(self, c, n, g, path, last, rec, i, found, name_re):
+        if last:
+            if not is_dir(self.kind, c) and not is_link(self.kind, c) and (not name_re or name_re.fullmatch(n)):
+                found.append((c, g, path + [n]))
+        elif is_dir(self.kind, c):
+            rec(c, i + 1, g, path + [n])
+
+
+def allocated_ranges(stream, size):
+    """(offset, length) of the parts of an NTFS stream that are stored, skipping sparse runs:
+    the USN journal is mostly sparse (gigabytes of zeros before its live records)."""
+    ranges, pos = [], 0
+    for i in range(stream.get_number_of_extents()):
+        _, length, flags = stream.get_extent(i)
+        if not flags & 0x1:  # LIBFSNTFS_EXTENT_FLAG_IS_SPARSE
+            ranges.append((pos, min(length, max(0, size - pos))))
+        pos += length
+    return [r for r in ranges if r[1] > 0]
+
+
+def copy_ranges(src, ranges, dest):
+    h256, h1, h5 = hashlib.sha256(), hashlib.sha1(), hashlib.md5()
+    total = 0
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            for off, length in ranges:
+                done = 0
+                while done < length:
+                    chunk = src.read_buffer_at_offset(min(4 * MiB, length - done), off + done)
+                    if not chunk:
+                        raise Fail(f"Read stopped at {off + done}.")
+                    out.write(chunk); h256.update(chunk); h1.update(chunk); h5.update(chunk)
+                    done += len(chunk)
+                total += done
+    except BaseException:
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        raise
+    return {"size": total, "sha256": h256.hexdigest(), "sha1": h1.hexdigest(), "md5": h5.hexdigest()}
+
+
+def cmd_extract_profile(kind, fs, req):
+    """Copies what a profile's rules match into req["out"]: plans first (sizes and limits),
+    then writes 0.bin, 1.bin, … and emits one {"file": {...}} per file with its destination
+    ("rel"), its path in the volume ("src") and hashes."""
+    out_dir = req["out"]
+    max_file = int(req.get("maxFileBytes") or 0)
+    max_bytes = int(req.get("maxBytes") or 0)
+    max_files = int(req.get("maxFiles") or 50000)
+    walker = Walker(kind, fs)
+    plan, skipped, seen, by_label = [], [], set(), {}
+    for rule in req.get("rules") or []:
+        try:
+            matches = walker.match(rule)
+        except Exception as e:
+            skipped.append({"rule": rule.get("label"), "reason": f"could not search: {str(e).splitlines()[0][:200]}"})
+            continue
+        for entry, groups, path in matches:
+            try:
+                dest = rule["dest"].format(**groups)
+            except KeyError:
+                continue
+            if dest.lower() in seen or ".." in dest.split("/"):
+                continue
+            src = "/" + "/".join(path) + (f":{rule['stream']}" if rule.get("stream") else "")
+            obj = entry
+            if rule.get("stream"):
+                obj = entry.get_alternate_data_stream_by_name(rule["stream"]) if kind == "ntfs" else None
+                if obj is None:
+                    continue
+            size = obj.get_size() or 0
+            ranges = allocated_ranges(obj, size) if rule.get("nonsparse") else [(0, size)] if size else []
+            stored = sum(r[1] for r in ranges)
+            if stored < int(rule.get("minBytes") or 0) or (stored == 0 and not rule.get("keepEmpty")):
+                continue
+            if max_file and stored > max_file:
+                skipped.append({"rule": rule.get("label"), "src": src, "reason": f"{stored} bytes, over the per-file limit"})
+                continue
+            seen.add(dest.lower())
+            plan.append((dest, src, obj, ranges, stored, rule.get("label")))
+            by_label[rule.get("label")] = by_label.get(rule.get("label"), 0) + 1
+    total = sum(p[4] for p in plan)
+    if len(plan) > max_files:
+        raise Fail(f"The profile matched {len(plan)} files; the limit is {max_files}.")
+    if max_bytes and total > max_bytes:
+        raise Fail(f"The profile matched {total} bytes; the limit is {max_bytes}.")
+    emit({"plan": {"files": len(plan), "bytes": total, "byLabel": by_label, "skipped": skipped[:200]}})
+    written = 0
+    for n, (dest, src, obj, ranges, stored, label) in enumerate(plan):
+        tmp = f"{n}.bin"
+        try:
+            r = copy_ranges(obj, ranges, os.path.join(out_dir, tmp))
+        except Exception as e:
+            emit({"skippedFile": {"src": src, "reason": str(e).splitlines()[0][:200] if str(e) else type(e).__name__}})
+            continue
+        written += stored
+        emit({"file": {"rel": dest, "src": src, "tmp": tmp, "label": label, **r}})
+        emit({"progress": written})
+    return {"files": len(plan), "bytes": total}
+
+
 def cmd_hash(disk, info):
     h5, h1, h256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
     done, last = 0, 0
@@ -694,7 +920,7 @@ def main():
             emit(info)
         elif cmd == "hash":
             emit(cmd_hash(disk, info))
-        elif cmd in ("list", "stat", "read", "extract"):
+        elif cmd in ("list", "stat", "read", "extract", "extract_profile"):
             kind, fs = open_volume(disk, req.get("volume") or "whole")
             if cmd == "list":
                 emit({"fs": kind, **cmd_list(kind, fs, req)})
@@ -702,6 +928,8 @@ def main():
                 emit({"fs": kind, "entry": details(kind, get_entry(kind, fs, req.get("path")))})
             elif cmd == "read":
                 emit(cmd_read(kind, fs, req))
+            elif cmd == "extract_profile":
+                emit({"done": cmd_extract_profile(kind, fs, req)})
             else:
                 emit({"done": cmd_extract(kind, fs, req)})
         else:

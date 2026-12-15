@@ -124,6 +124,7 @@ export default function DiskExplorerPage() {
   const closed = image.closed;
   const crumbs = path.split("/").filter(Boolean);
   const vol: ImageVolume | undefined = volumes.find((v) => v.id === volume?.split(".")[0]);
+  const shadow = vol?.shadowCopies?.find((s) => s.id === volume);
   const fsName = vol ? (vol.fsDetail ?? FS_LABEL[vol.fs ?? ""] ?? vol.fs ?? "") : "";
 
   return (
@@ -157,6 +158,12 @@ export default function DiskExplorerPage() {
                 <div className="text-[11px] text-zinc-500">{v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
                 {v.error && <div className="text-[11px] text-amber-500">{v.error}</div>}
               </button>
+              {v.shadowCopies?.map((sc) => (
+                <button key={sc.id} onClick={() => navigate(sc.id, "/")} title="Volume shadow copy: the volume as it was when the snapshot was taken"
+                  className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === sc.id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900"}`}>
+                  Shadow copy {sc.index}{sc.created ? <span className="block text-[11px] text-zinc-500">{new Date(sc.created).toLocaleString()}</span> : null}
+                </button>
+              ))}
               {v.apfsVolumes?.map((a) => (
                 <button key={a.id} disabled={a.locked} onClick={() => navigate(a.id, "/")}
                   className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === a.id ? "bg-zinc-800 text-zinc-100" : a.locked ? "text-zinc-600" : "text-zinc-300 hover:bg-zinc-900"}`}>
@@ -172,7 +179,7 @@ export default function DiskExplorerPage() {
         <section className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <button disabled={path === "/"} onClick={() => navigate(volume!, "/" + crumbs.slice(0, -1).join("/"))} className="text-zinc-400 hover:text-zinc-100 disabled:text-zinc-700" title="Up"><ArrowUp className="h-4 w-4" /></button>
-            <button onClick={() => navigate(volume!, "/")} className="text-zinc-400 hover:text-zinc-100">{fsName || "root"}</button>
+            <button onClick={() => navigate(volume!, "/")} className="text-zinc-400 hover:text-zinc-100">{shadow ? `Shadow copy ${shadow.index}` : fsName || "root"}</button>
             {crumbs.map((c, i) => (
               <span key={i} className="flex items-center gap-1">
                 <ChevronRight className="h-3.5 w-3.5 text-zinc-600" />

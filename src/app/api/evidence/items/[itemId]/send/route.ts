@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { evidenceActor, itemFor } from "@/lib/evidence/access";
 import { guardCaseOpen } from "@/lib/cases/case-lock";
-import { sendToLog, sendToPcap, sendToRam, type SendResult } from "@/lib/evidence/send";
+import { sendToLog, sendToPcap, sendToRam, sendToInvestigation, type SendResult } from "@/lib/evidence/send";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,7 +35,11 @@ export async function POST(req: NextRequest, props: Params) {
       case "log": result = await sendToLog(item, kase, actor, { ...meta, sourceType: str(body?.sourceType) }); break;
       case "pcap": result = await sendToPcap(item, kase, actor, meta); break;
       case "ram": result = await sendToRam(item, kase, actor, { ...meta, osType: str(body?.osType) }); break;
-      default: return NextResponse.json({ error: "target must be log, pcap or ram (Host Artifacts takes a folder)." }, { status: 400 });
+      case "investigation": result = await sendToInvestigation(item, kase, actor, who.actor, {
+        title: str(body?.title), description: str(body?.description),
+        tags: Array.isArray(body?.tags) ? (body.tags as unknown[]).filter((t): t is string => typeof t === "string").slice(0, 50) : [],
+      }); break;
+      default: return NextResponse.json({ error: "target must be log, pcap, ram or investigation (Host Artifacts takes a folder)." }, { status: 400 });
     }
   } catch (e) {
     console.error("[evidence/send]", e);

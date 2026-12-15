@@ -2,11 +2,13 @@
 /** A case's running evidence jobs (copies, hashing, collecting, verifying), polled while any
  *  run, and the ones that failed recently. Calls onFinished when a job ends. */
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Loader2, X } from "lucide-react";
 
 export type EvidenceJob = {
   id: string; kind: string; status: string; label: string; itemId: string | null; error: string | null;
   totalBytes: string; doneBytes: string; resultItemIds: string[]; createdAt: string; finishedAt: string | null; progressText: string | null;
+  result?: { files?: number; hostArtifacts?: { href?: string; error?: string; detail?: string | null }; logAnalysis?: { sent: number; failed: { name: string; error?: string }[] } } | null;
 };
 
 export function EvidenceJobs({ caseId, refreshKey, onFinished }: { caseId: string; refreshKey?: number; onFinished?: () => void }) {
@@ -63,8 +65,16 @@ export function EvidenceJobs({ caseId, refreshKey, onFinished }: { caseId: strin
           <li key={j.id} className="px-4 py-2 text-xs flex items-start gap-2">
             {j.status === "done" ? <CheckCircle2 className="h-3.5 w-3.5 text-teal-400 mt-0.5" /> : <AlertTriangle className="h-3.5 w-3.5 text-red-400 mt-0.5" />}
             <div className="min-w-0">
-              <p className="text-zinc-300 truncate">{j.label}{j.status === "done" && j.resultItemIds.length > 1 ? ` — ${j.resultItemIds.length} files` : ""}</p>
+              <p className="text-zinc-300 truncate">{j.label}{j.status === "done" && j.kind !== "analyse_image" && j.resultItemIds.length > 1 ? ` — ${j.resultItemIds.length} files` : ""}</p>
               {j.error && <p className="text-red-400 break-words">{j.error}</p>}
+              {j.kind === "analyse_image" && j.result && (
+                <p className="text-zinc-400 space-x-3">
+                  <span>{j.result.files} files extracted</span>
+                  {j.result.hostArtifacts?.href && <Link href={j.result.hostArtifacts.href} className="text-teal-400 hover:text-teal-300">Open the Host Artifacts collection ↗</Link>}
+                  {j.result.logAnalysis && <Link href="/log-analysis" className="text-teal-400 hover:text-teal-300">{j.result.logAnalysis.sent} event log{j.result.logAnalysis.sent === 1 ? "" : "s"} in Log Analysis ↗</Link>}
+                  {!!j.result.logAnalysis?.failed.length && <span className="text-amber-400">{j.result.logAnalysis.failed.length} event log(s) refused: {j.result.logAnalysis.failed.slice(0, 3).map((f) => `${f.name} (${f.error})`).join("; ")}</span>}
+                </p>
+              )}
             </div>
             <button onClick={() => setDismissed((s) => new Set(s).add(j.id))} className="ml-auto text-zinc-600 hover:text-zinc-300"><X className="h-3.5 w-3.5" /></button>
           </li>

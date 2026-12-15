@@ -1,0 +1,273 @@
+{
+ "name": "windows",
+ "description": "What the Windows collector's -WINARTIFACTS run collects, plus every non-empty event log, read from an offline Windows volume. Destinations follow the collector's artifacts\\ layout (src/lib/windows-artifacts/collector-layout.ts); scripts/check-evidence-profiles.ts checks every one against it.",
+ "detect": "Windows/System32/config/SYSTEM",
+ "rules": [
+  {
+   "label": "Registry hives",
+   "src": "Windows/System32/config/(?P<f>SYSTEM|SOFTWARE|SECURITY|SAM|DEFAULT)(?P<s>|\\.LOG1|\\.LOG2)",
+   "dest": "WindowsArtifacts/Registry/{f}{s}"
+  },
+  {
+   "label": "Amcache",
+   "src": "Windows/AppCompat/Programs/(?P<f>Amcache\\.hve(?:|\\.LOG1|\\.LOG2))",
+   "dest": "WindowsArtifacts/Registry/{f}"
+  },
+  {
+   "label": "User hives",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/(?P<f>NTUSER\\.DAT(?:|\\.LOG1|\\.LOG2))",
+   "dest": "WindowsArtifacts/Registry/{u}/{f}"
+  },
+  {
+   "label": "User hives",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Windows/(?P<f>UsrClass\\.dat(?:|\\.LOG1|\\.LOG2))",
+   "dest": "WindowsArtifacts/Registry/{u}/{f}"
+  },
+  {
+   "label": "RegBack hives",
+   "src": "Windows/System32/config/RegBack/(?P<f>SYSTEM|SOFTWARE|SECURITY|SAM|DEFAULT)",
+   "dest": "WindowsArtifacts/Registry/Historical/RegBack/{f}",
+   "minBytes": 1
+  },
+  {
+   "label": "Windows.old hives",
+   "src": "Windows\\.old/Windows/System32/config/(?P<f>SYSTEM|SOFTWARE|SECURITY|SAM|DEFAULT)",
+   "dest": "WindowsArtifacts/Registry/Historical/Windows.old/{f}"
+  },
+  {
+   "label": "Prefetch",
+   "src": "Windows/Prefetch/(?P<f>[^\\\\]+\\.pf)",
+   "dest": "WindowsArtifacts/Prefetch/{f}"
+  },
+  {
+   "label": "LNK files",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Microsoft/Windows/Recent/(?P<f>[^\\\\]+\\.lnk)",
+   "dest": "WindowsArtifacts/LNK/{u}/Recent/{f}"
+  },
+  {
+   "label": "LNK files",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Microsoft/Office/Recent/(?P<f>[^\\\\]+\\.lnk)",
+   "dest": "WindowsArtifacts/LNK/{u}/Office/{f}"
+  },
+  {
+   "label": "LNK files",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/Desktop/(?P<f>[^\\\\]+\\.lnk)",
+   "dest": "WindowsArtifacts/LNK/{u}/Desktop/{f}"
+  },
+  {
+   "label": "Jump Lists",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Microsoft/Windows/Recent/AutomaticDestinations/(?P<f>[^\\\\]+\\.automaticDestinations-ms)",
+   "dest": "WindowsArtifacts/JumpLists/Automatic/{u}/{f}"
+  },
+  {
+   "label": "Jump Lists",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Microsoft/Windows/Recent/CustomDestinations/(?P<f>[^\\\\]+\\.customDestinations-ms)",
+   "dest": "WindowsArtifacts/JumpLists/Custom/{u}/{f}"
+  },
+  {
+   "label": "$MFT",
+   "src": "\\$MFT",
+   "dest": "WindowsArtifacts/NTFS/$MFT"
+  },
+  {
+   "label": "$LogFile",
+   "src": "\\$LogFile",
+   "dest": "WindowsArtifacts/NTFS/$LogFile"
+  },
+  {
+   "label": "$UsnJrnl:$J",
+   "src": "\\$Extend/\\$UsnJrnl",
+   "stream": "$J",
+   "nonsparse": true,
+   "dest": "WindowsArtifacts/NTFS/$J"
+  },
+  {
+   "label": "SRUM",
+   "src": "Windows/System32/sru/(?P<f>SRUDB\\.dat)",
+   "dest": "WindowsArtifacts/SRUM/{f}"
+  },
+  {
+   "label": "Windows Search",
+   "src": "ProgramData/Microsoft/Search/Data/Applications/Windows/(?P<f>Windows\\.edb|Windows(?:-gather)?\\.db(?:-wal|-shm)?)",
+   "dest": "WindowsArtifacts/Search/{f}"
+  },
+  {
+   "label": "Defender quarantine",
+   "src": "ProgramData/Microsoft/Windows Defender/Quarantine/(?P<d>Entries|ResourceData)/**",
+   "dest": "WindowsArtifacts/Defender/Quarantine/{d}/{rest}"
+  },
+  {
+   "label": "Defender detection history",
+   "src": "ProgramData/Microsoft/Windows Defender/Scans/History/Service/DetectionHistory/**",
+   "dest": "WindowsArtifacts/Defender/DetectionHistory/{rest}"
+  },
+  {
+   "label": "Defender support logs",
+   "src": "ProgramData/Microsoft/Windows Defender/Support/(?P<f>[^\\\\]+\\.log)",
+   "dest": "WindowsArtifacts/Defender/Support/{f}"
+  },
+  {
+   "label": "Windows Error Reporting",
+   "src": "ProgramData/Microsoft/Windows/WER/(?P<q>ReportArchive|ReportQueue)/**",
+   "name": ".+\\.(?:wer|dmp|hdmp)",
+   "dest": "WindowsArtifacts/WER/System/{q}/{rest}"
+  },
+  {
+   "label": "Windows Error Reporting",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Windows/WER/**",
+   "name": ".+\\.(?:wer|dmp|hdmp)",
+   "dest": "WindowsArtifacts/WER/{u}/{rest}"
+  },
+  {
+   "label": "Recycle Bin",
+   "src": "\\$Recycle\\.Bin/(?P<sid>S-1-[0-9-]+)/(?P<f>\\$[IR][^\\\\]*)",
+   "dest": "WindowsArtifacts/RecycleBin/{sid}/{f}"
+  },
+  {
+   "label": "Notifications",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Windows/Notifications/(?P<f>wpndatabase\\.db|appdb\\.dat)",
+   "dest": "WindowsArtifacts/Notifications/{u}/{f}"
+  },
+  {
+   "label": "BITS",
+   "src": "ProgramData/Microsoft/Network/Downloader/(?P<f>qmgr0\\.dat|qmgr1\\.dat|qmgr\\.db)",
+   "dest": "WindowsArtifacts/BITS/{f}"
+  },
+  {
+   "label": "Timeline",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/ConnectedDevicesPlatform/(?P<c>[^\\\\]+)/ActivitiesCache\\.db",
+   "dest": "WindowsArtifacts/Timeline/{u}/{c}/ActivitiesCache.db"
+  },
+  {
+   "label": "WMI repository",
+   "src": "Windows/System32/wbem/Repository/OBJECTS\\.DATA",
+   "dest": "WindowsArtifacts/WMI/Repository/OBJECTS.DATA"
+  },
+  {
+   "label": "Scheduled tasks",
+   "src": "Windows/System32/Tasks/**",
+   "dest": "WindowsArtifacts/ScheduledTasks/Tasks/{rest}"
+  },
+  {
+   "label": "Scheduled tasks",
+   "src": "Windows/Tasks/(?P<f>[^\\\\]+\\.job)",
+   "dest": "WindowsArtifacts/ScheduledTasks/Legacy/{f}"
+  },
+  {
+   "label": "Program Compatibility Assistant",
+   "src": "Windows/appcompat/pca/(?P<f>[^\\\\]+\\.txt)",
+   "dest": "WindowsArtifacts/PCA/{f}"
+  },
+  {
+   "label": "SetupAPI logs",
+   "src": "Windows/INF/(?P<f>setupapi[^\\\\]*\\.log)",
+   "dest": "WindowsArtifacts/SetupAPI/{f}"
+  },
+  {
+   "label": "User Access Logging",
+   "src": "Windows/System32/LogFiles/Sum/(?P<f>[^\\\\]+\\.mdb)",
+   "dest": "WindowsArtifacts/UAL/{f}"
+  },
+  {
+   "label": "Chrome history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Google/Chrome/User Data/(?P<p>[^\\\\]+)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Chrome/{p}/{f}"
+  },
+  {
+   "label": "Edge history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Edge/User Data/(?P<p>[^\\\\]+)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Edge/{p}/{f}"
+  },
+  {
+   "label": "Brave history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/BraveSoftware/Brave-Browser/User Data/(?P<p>[^\\\\]+)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Brave/{p}/{f}"
+  },
+  {
+   "label": "Vivaldi history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Vivaldi/User Data/(?P<p>[^\\\\]+)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Vivaldi/{p}/{f}"
+  },
+  {
+   "label": "Chromium history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Chromium/User Data/(?P<p>[^\\\\]+)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Chromium/{p}/{f}"
+  },
+  {
+   "label": "Opera history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Opera Software/(?P<p>Opera Stable)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Opera/{p}/{f}"
+  },
+  {
+   "label": "Opera GX history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Opera Software/(?P<p>Opera GX Stable)/(?P<f>(?:History|Shortcuts|Top Sites)(?:-wal|-shm|-journal)?|Bookmarks)",
+   "dest": "WindowsArtifacts/Browsers/{u}/OperaGX/{p}/{f}"
+  },
+  {
+   "label": "Firefox history",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Roaming/Mozilla/Firefox/Profiles/(?P<p>[^\\\\]+)/(?P<f>places\\.sqlite(?:-wal|-shm|-journal)?)",
+   "dest": "WindowsArtifacts/Browsers/{u}/Firefox/{p}/{f}"
+  },
+  {
+   "label": "WebCache",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Windows/WebCache/(?P<f>WebCacheV01\\.dat)",
+   "dest": "WindowsArtifacts/Browsers/{u}/WebCache/{f}"
+  },
+  {
+   "label": "RDP bitmap cache",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Terminal Server Client/Cache/(?P<f>[^\\\\]+\\.(?:bin|bmc))",
+   "dest": "WindowsArtifacts/RDPCache/{u}/{f}"
+  },
+  {
+   "label": "Thumbnail cache",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/AppData/Local/Microsoft/Windows/Explorer/(?P<f>(?:thumbcache|iconcache)_[^\\\\]+\\.db)",
+   "dest": "WindowsArtifacts/Thumbcache/{u}/{f}"
+  },
+  {
+   "label": "PowerShell transcripts",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/Documents/(?P<f>PowerShell_transcript[^\\\\]*\\.txt)",
+   "dest": "WindowsArtifacts/PowerShellTranscripts/{u}/Documents/{f}"
+  },
+  {
+   "label": "PowerShell transcripts",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/Documents/(?P<d>[^\\\\]+)/(?P<f>PowerShell_transcript[^\\\\]*\\.txt)",
+   "dest": "WindowsArtifacts/PowerShellTranscripts/{u}/Documents/{d}/{f}"
+  },
+  {
+   "label": "OpenSSH",
+   "src": "ProgramData/ssh/**",
+   "dest": "WindowsArtifacts/OpenSSH/Server/{rest}"
+  },
+  {
+   "label": "OpenSSH",
+   "src": "Users/(?P<u>(?!(?:Public|Default|Default User|All Users)$)[^\\\\]+)/\\.ssh/**",
+   "dest": "WindowsArtifacts/OpenSSH/Users/{u}/{rest}"
+  },
+  {
+   "label": "hosts and network files",
+   "src": "Windows/System32/drivers/etc/(?P<f>hosts|lmhosts\\.sam|networks|protocol|services)",
+   "dest": "WindowsArtifacts/Network/etc/{f}"
+  },
+  {
+   "label": "Windows Firewall log",
+   "src": "Windows/System32/LogFiles/Firewall/(?P<f>[^\\\\]+\\.log(?:\\.old)?)",
+   "dest": "WindowsArtifacts/Network/Firewall/{f}"
+  },
+  {
+   "label": "Wi-Fi profiles",
+   "src": "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/(?P<i>[^\\\\]+)/(?P<f>[^\\\\]+\\.xml)",
+   "dest": "WindowsArtifacts/WLAN/{i}/{f}"
+  },
+  {
+   "label": "ConfigMgr logs",
+   "src": "Windows/CCM/Logs/(?P<f>[^\\\\]+\\.(?:log|lo_))",
+   "dest": "WindowsArtifacts/SCCM/Logs/{f}"
+  },
+  {
+   "label": "Event logs",
+   "src": "Windows/System32/winevt/Logs/(?P<f>[^\\\\]+\\.evtx)",
+   "dest": "EVTX/{f}",
+   "minBytes": 69633
+  }
+ ]
+}

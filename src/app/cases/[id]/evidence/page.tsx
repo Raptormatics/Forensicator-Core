@@ -461,7 +461,7 @@ type ItemDetail = {
 const ACTION_LABEL: Record<string, string> = {
   added: "Added", hashed: "Hashed", verified: "Hash verified", hash_mismatch: "Hash mismatch", renamed: "Renamed", moved: "Moved",
   notes_changed: "Notes changed", previewed: "Previewed", downloaded: "Downloaded", sent_to_analysis: "Sent to analysis", deleted: "Deleted",
-  collected: "Files collected from the image", previewed_in_image: "Previewed a file inside the image",
+  collected: "Files collected from the image", analysed: "Analysed (artifacts sent to Host Artifacts and Log Analysis)", previewed_in_image: "Previewed a file inside the image",
   image_verified: "Image data verified against its stored hash", image_hash_mismatch: "Image data does NOT match its stored hash", image_hashed: "Image data hashed",
 };
 
@@ -568,7 +568,7 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
 
       {!closed && it.sha256 && <SendPanel item={it} />}
 
-      {it.kind === "disk_image" && <ImageSummary itemId={it.id} caseId={caseId} closed={closed} hashed={!!it.sha256} />}
+      {it.kind === "disk_image" && <ImageSummary itemId={it.id} caseId={caseId} closed={closed} hashed={!!it.sha256} onJobStarted={onChanged} />}
 
       {folders && (
         <div className="rounded-md border border-zinc-800 p-3 space-y-2">
@@ -660,7 +660,7 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
 // ── Send an item to an analysis ──────────────────────────────────────────────
 
 function SendPanel({ item }: { item: ItemRow }) {
-  const [target, setTarget] = useState<"log" | "pcap" | "ram" | null>(null);
+  const [target, setTarget] = useState<"log" | "pcap" | "ram" | "investigation" | null>(null);
   const [decoders, setDecoders] = useState<{ name: string; title: string | null; enabled: boolean }[]>([]);
   const [sourceType, setSourceType] = useState("");
   const [osType, setOsType] = useState("windows");
@@ -670,6 +670,7 @@ function SendPanel({ item }: { item: ItemRow }) {
   const [error, setError] = useState<string | null>(null);
   const lower = item.name.toLowerCase();
   const isEvtx = item.kind === "evtx" || lower.endsWith(".evtx");
+  const isZip = lower.endsWith(".zip");
 
   useEffect(() => {
     setTarget(item.kind === "pcap" ? "pcap" : item.kind === "memory_image" ? "ram" : null);
@@ -684,7 +685,9 @@ function SendPanel({ item }: { item: ItemRow }) {
     if (!target) return;
     setBusy(true); setError(null); setResult(null);
     try {
-      const r = await sendItem(item.id, { target, sourceType: sourceType || undefined, osType: target === "ram" ? osType : undefined, hostname: hostname.trim() || undefined });
+      const r = await sendItem(item.id, target === "investigation"
+        ? { target }
+        : { target, sourceType: sourceType || undefined, osType: target === "ram" ? osType : undefined, hostname: hostname.trim() || undefined });
       setResult({ href: r.href });
     } catch (e) {
       setError((e as Error).message);
@@ -693,7 +696,7 @@ function SendPanel({ item }: { item: ItemRow }) {
     }
   }
 
-  const tab = (t: "log" | "pcap" | "ram", label: string) => (
+  const tab = (t: "log" | "pcap" | "ram" | "investigation", label: string) => (
     <button onClick={() => { setTarget(t); setResult(null); setError(null); }}
       className={`rounded-md border px-2.5 py-1 text-xs ${target === t ? "border-teal-700 bg-teal-900/30 text-teal-300" : "border-zinc-800 text-zinc-400 hover:text-zinc-200"}`}>{label}</button>
   );
@@ -702,7 +705,7 @@ function SendPanel({ item }: { item: ItemRow }) {
     <div className="rounded-md border border-zinc-800 p-3 space-y-2 text-xs">
       <div className="flex items-center gap-2">
         <span className="text-zinc-400 mr-1">Send to</span>
-        {tab("log", "Log Analysis")}{tab("pcap", "PCAP Analysis")}{tab("ram", "RAM Analysis")}
+        {tab("log", "Log Analysis")}{tab("pcap", "PCAP Analysis")}{tab("ram", "RAM Analysis")}{isZip && tab("investigation", "Investigations")}
       </div>
       {target && (
         <div className="space-y-2">
@@ -718,7 +721,9 @@ function SendPanel({ item }: { item: ItemRow }) {
               {Object.entries(ALLOWED_EXTENSIONS_BY_OS).map(([os, exts]) => <option key={os} value={os}>{os} ({exts.join(", ")})</option>)}
             </select>
           )}
-          <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="Hostname (optional)" className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200" />
+          {target === "investigation"
+            ? <p className="text-zinc-500">The collector&apos;s investigation archive: its findings, evidence and timeline become an investigation in this case.</p>
+            : <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="Hostname (optional)" className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200" />}
           <div className="flex items-center gap-3">
             <button disabled={busy || (target === "log" && !isEvtx && !sourceType)} onClick={send}
               className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-white hover:bg-teal-500 disabled:opacity-50">
