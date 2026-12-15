@@ -18,6 +18,7 @@ import fs from "fs";
 import { getRedisConnection } from "./redis";
 import { getWinArtifactsStagedCleanupQueue, type WinArtifactsStagedCleanupJobData } from "./queues";
 import { prisma } from "@/lib/db/prisma";
+import { sweepExpiredEvidenceUploads } from "@/lib/evidence/store";
 
 const WIN_ARTIFACTS_STAGED_CLEANUP_QUEUE = "forensicator-winartifacts-staged-cleanup";
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -40,7 +41,11 @@ async function processWinArtifactsStagedCleanup(_job: Job<WinArtifactsStagedClea
   }
 
   console.log(`[winartifacts-staged-cleanup] Swept ${expired.length} abandoned staged file(s).`);
-  return { swept: expired.length };
+  // Evidence Store uploads ride on this schedule rather than adding a queue: queues.ts and
+  // worker.ts are replaced by the Enterprise overlay.
+  const evidence = await sweepExpiredEvidenceUploads().catch((e) => { console.error("[evidence-upload-sweep]", e); return 0; });
+  if (evidence) console.log(`[evidence-upload-sweep] Expired ${evidence} abandoned Evidence Store upload(s).`);
+  return { swept: expired.length, evidenceUploads: evidence };
 }
 
 export function startWinArtifactsStagedCleanupWorker() {

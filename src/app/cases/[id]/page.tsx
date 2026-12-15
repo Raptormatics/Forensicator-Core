@@ -10,6 +10,7 @@ import { AssigneePanel } from "@/components/shared/assignee-panel";
 import { CaseThreatIntelSection } from "@/components/cases/case-threat-intel-section";
 import { CaseKnownHashesSection } from "@/components/cases/case-known-hashes-section";
 import { CaseUploadTokensSection } from "@/components/cases/case-upload-tokens-section";
+import { CaseEvidenceSection } from "@/components/cases/case-evidence-section";
 import { CaseClosureDialog, dispositionLabel } from "@/components/cases/case-closure-dialog";
 import { ArchiveButton, ArchivedPill } from "@/components/cases/archive-button";
 import { CaseEnterprisePanel } from "@/components/enterprise-slots/case-panel";
@@ -813,6 +814,11 @@ export default function CaseDetailPage() {
               </button>
             </div>
             )}
+          </section>
+
+          {/* Evidence Store */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <CaseEvidenceSection caseId={c.id} />
           </section>
 
           {/* Reports */}

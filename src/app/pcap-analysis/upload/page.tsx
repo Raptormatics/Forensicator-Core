@@ -8,6 +8,8 @@ import {
   Network, Plus, Search, Upload, X,
 } from "lucide-react";
 import { UploadDropzone, SelectedFileCard, type ValidatedFile } from "@/components/uploads/UploadDropzone";
+import { EvidencePicker, EvidenceSourceToggle, type PickedItem } from "@/components/evidence/evidence-picker";
+import { formatBytes, sendItem, uploadToStore, uploadsPath } from "@/lib/evidence/client-upload";
 import { formatCaseNumber } from "@/lib/cases/case-number";
 
 type CaseOption = {
@@ -49,7 +51,10 @@ export default function UploadPcapPage() {
   const [resultId, setResultId]           = useState("");
   const [error, setError]                 = useState("");
 
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const [source, setSource]       = useState<"new" | "store">("new");
+  const [storeItem, setStoreItem] = useState<PickedItem | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const chosenName = validated?.file.name ?? storeItem?.name ?? "";
 
   useEffect(() => {
     fetch("/api/cases")
@@ -95,62 +100,45 @@ export default function UploadPcapPage() {
 
   function handleClear() {
     setValidated(null);
+    setStoreItem(null);
     setPhase("select");
   }
 
   function reset() {
-    setValidated(null); setHostname(""); setAssetName("");
+    setValidated(null); setStoreItem(null); setHostname(""); setAssetName("");
     setIpAddress(""); setNotes(""); setError("");
     setSelectedCase(null); setPhase("case");
     setUploadPercent(0); setResultId("");
   }
 
-  function handleSubmit() {
-    if (!validated?.file || validated.error || !selectedCase) return;
+  async function handleSubmit() {
+    if (!selectedCase) return;
+    if (source === "new" ? !validated?.file || validated.error : !storeItem) return;
     setPhase("uploading");
     setUploadPercent(0);
     setError("");
-
-    const form = new FormData();
-    form.append("file", validated.file);
-    form.append("caseId", selectedCase.id);
-    if (hostname) form.append("hostname", hostname);
-    if (assetName) form.append("assetName", assetName);
-    if (ipAddress) form.append("ipAddress", ipAddress);
-    if (notes) form.append("notes", notes);
-
-    const xhr = new XMLHttpRequest();
-    xhrRef.current = xhr;
-
-    xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable) setUploadPercent(Math.round((e.loaded / e.total) * 100));
-    });
-    xhr.addEventListener("load", () => {
-      try {
-        const data = JSON.parse(xhr.responseText);
-        if (xhr.status === 201 && data.upload) {
-          setResultId(data.upload.id);
-          setPhase("done");
-        } else {
-          setError(data.message ?? data.error ?? "Upload failed");
-          setPhase("error");
-        }
-      } catch {
-        setError("Unexpected server response. Please try again.");
-        setPhase("error");
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      // New captures go into the case's Evidence Store first, then to PCAP Analysis from there.
+      let itemId = storeItem?.id ?? "";
+      if (source === "new" && validated?.file) {
+        itemId = await uploadToStore(selectedCase.id, validated.file, uploadsPath("PCAP Analysis", validated.file.name),
+          (p) => setUploadPercent(p.total ? Math.round((p.sent / p.total) * 100) : 100), controller.signal);
       }
-    });
-    xhr.addEventListener("error", () => {
-      setError("Network error. Check your connection and try again.");
+      const r = await sendItem(itemId, {
+        target: "pcap", hostname: hostname || undefined, assetName: assetName || undefined, ipAddress: ipAddress || undefined, notes: notes || undefined,
+      });
+      setResultId(r.uploadId);
+      setPhase("done");
+    } catch (e) {
+      if (controller.signal.aborted) { setPhase("details"); return; }
+      setError(e instanceof Error ? e.message : "Upload failed");
       setPhase("error");
-    });
-    xhr.addEventListener("abort", () => setPhase("details"));
-
-    xhr.open("POST", "/api/pcap-analysis/uploads");
-    xhr.send(form);
+    }
   }
 
-  function handleCancel() { xhrRef.current?.abort(); }
+  function handleCancel() { abortRef.current?.abort(); }
 
   const filteredCases = cases.filter(c => {
     if (!caseSearch.trim()) return true;
@@ -163,7 +151,7 @@ export default function UploadPcapPage() {
       <div className="flex min-h-screen items-center justify-center">
         <div className="w-full max-w-sm text-center">
           <Upload className="mx-auto h-10 w-10 text-teal-400 mb-4" />
-          <p className="text-zinc-300 font-medium">Uploading {validated?.file.name}…</p>
+          <p className="text-zinc-300 font-medium">{source === "new" ? `Adding ${chosenName} to the Evidence Store…` : `Sending ${chosenName} to PCAP Analysis…`}</p>
           <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
             <div className="h-full rounded-full bg-teal-500 transition-all duration-200" style={{ width: `${uploadPercent}%` }} />
           </div>
@@ -183,7 +171,7 @@ export default function UploadPcapPage() {
           <CheckCircle2 className="mx-auto h-10 w-10 text-teal-400 mb-4" />
           <p className="text-zinc-100 text-lg font-medium">Capture queued for analysis</p>
           <p className="text-sm text-zinc-400 mt-1 mb-1 flex items-center justify-center gap-1.5">
-            <Clock className="h-3.5 w-3.5" /> {validated?.file.name} will be parsed in the background.
+            <Clock className="h-3.5 w-3.5" /> {chosenName} will be parsed in the background.
           </p>
           <p className="text-xs text-zinc-600 mb-6">Larger captures can take a few minutes to process.</p>
           <div className="flex gap-3 justify-center">
@@ -305,7 +293,13 @@ export default function UploadPcapPage() {
         {/* Phase: select */}
         {phase === "select" && (
           <div className="space-y-4">
-            <CaseBanner selectedCase={selectedCase} onChangeCase={() => { setPhase("case"); setValidated(null); }} />
+            <CaseBanner selectedCase={selectedCase} onChangeCase={() => { setPhase("case"); setValidated(null); setStoreItem(null); }} />
+            <EvidenceSourceToggle value={source} onChange={setSource} />
+            {source === "store" && selectedCase ? (
+              <EvidencePicker caseId={selectedCase.id} mode="file" selectedId={storeItem?.id}
+                onPickFile={(it) => { setStoreItem(it); setValidated(null); setPhase("details"); }}
+                reject={(it) => !/\.(pcap|pcapng)$/i.test(it.name) ? "Only .pcap and .pcapng files" : Number(it.sizeBytes) > MAX_PCAP_BYTES ? "Over the 500 MB PCAP limit" : null} />
+            ) : (
             <UploadDropzone
               onFile={handleFileSelected}
               extensions={[".pcap", ".pcapng"]}
@@ -313,16 +307,22 @@ export default function UploadPcapPage() {
               maxSizeBytes={MAX_PCAP_BYTES}
               fileKindLabel="packet capture"
             />
+            )}
           </div>
         )}
 
         {/* Phase: details */}
-        {phase === "details" && validated && (
+        {phase === "details" && (validated || storeItem) && (
           <div className="space-y-8">
             <CaseBanner selectedCase={selectedCase} />
-            <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} />
+            {validated ? <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} /> : storeItem && (
+              <div className="flex items-center justify-between rounded-xl border border-teal-800 bg-teal-950/20 px-4 py-3 text-sm">
+                <span className="text-zinc-200">{storeItem.name} <span className="text-zinc-500">· {formatBytes(storeItem.sizeBytes)} · from the Evidence Store</span></span>
+                <button onClick={handleClear} className="text-xs text-zinc-500 hover:text-zinc-300">Change</button>
+              </div>
+            )}
 
-            {!validated.error && (
+            {!validated?.error && (
               <>
                 <div>
                   <h2 className="text-sm font-semibold text-zinc-300 mb-3">
@@ -358,7 +358,7 @@ export default function UploadPcapPage() {
                 </div>
               </>
             )}
-            {validated.error && (
+            {validated?.error && (
               <button onClick={handleClear} className="w-full rounded-lg border border-zinc-700 px-4 py-2.5 text-sm text-zinc-400 hover:bg-zinc-800">
                 Choose a different file
               </button>

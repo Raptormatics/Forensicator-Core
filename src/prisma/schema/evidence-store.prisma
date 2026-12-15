@@ -1,0 +1,163 @@
+// Evidence Store: per-case folders of evidence files (disk and memory images, PCAPs,
+// collections, exports, anything), kept on admin-managed storage sources, hashed on arrival,
+// with a chain-of-custody log. See docs/design/evidence-store-and-disk-images.md.
+//
+// Case, organization and user ids are plain columns, not relations, so Case/User/Organization
+// (in shared-models.prisma and core.prisma, which the Enterprise overlay replaces) stay
+// untouched — same convention as upload-tokens.prisma.
+
+/// Where stored evidence lives: the default data directory or an attached drive/mount.
+model EvidenceStorageSource {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String
+  /// Absolute directory on the Core server. Holds blobs/ and staging/.
+  path            String   @unique
+  /// Off = existing evidence stays readable, nothing new is written here.
+  acceptsNew      Boolean  @default(true) @map("accepts_new")
+  /// Organizations that may store here; empty = every organization.
+  organizationIds String[] @default([]) @map("organization_ids") @db.Uuid
+  /// Free space always left untouched; null = max(10 GB, 5 % of the volume).
+  reserveBytes    BigInt?  @map("reserve_bytes")
+  isDefault       Boolean  @default(false) @map("is_default")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  blobs   EvidenceBlob[]
+  uploads EvidenceUpload[]
+
+  @@map("evidence_storage_sources")
+}
+
+/// Per-organization evidence quota. No row = the default (EVIDENCE_DEFAULT_QUOTA_BYTES).
+/// `scope` is the organization id, or "none" for cases without an organization.
+model EvidenceQuota {
+  scope      String   @id
+  /// null = unlimited.
+  quotaBytes BigInt?  @map("quota_bytes")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  updatedById String? @map("updated_by_id") @db.Uuid
+
+  @@map("evidence_quotas")
+}
+
+/// One stored file's bytes, content-addressed per source and organization: the same file
+/// added twice by one organization is stored (and counted against its quota) once.
+model EvidenceBlob {
+  id        String                @id @default(uuid()) @db.Uuid
+  sourceId  String                @map("source_id") @db.Uuid
+  source    EvidenceStorageSource @relation(fields: [sourceId], references: [id])
+  /// Organization id, or "none".
+  scope     String
+  sha256    String
+  sizeBytes BigInt                @map("size_bytes")
+  /// Path relative to the source: blobs/<scope>/ab/cd/<sha256>.
+  relPath   String                @map("rel_path")
+  createdAt DateTime              @default(now()) @map("created_at")
+
+  items EvidenceItem[]
+
+  @@unique([sourceId, scope, sha256])
+  @@index([scope])
+  @@map("evidence_blobs")
+}
+
+model EvidenceFolder {
+  id          String   @id @default(uuid()) @db.Uuid
+  caseId      String   @map("case_id") @db.Uuid
+  parentId    String?  @map("parent_id") @db.Uuid
+  parent      EvidenceFolder?  @relation("EvidenceFolderTree", fields: [parentId], references: [id])
+  children    EvidenceFolder[] @relation("EvidenceFolderTree")
+  name        String
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  items EvidenceItem[]
+
+  @@index([caseId, parentId])
+  @@map("evidence_folders")
+}
+
+model EvidenceItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  folderId       String?  @map("folder_id") @db.Uuid
+  folder         EvidenceFolder? @relation(fields: [folderId], references: [id])
+  name           String
+  /// file | disk_image | memory_image | pcap | evtx | archive | document (detected from the name/content)
+  kind           String   @default("file")
+  /// stored (bytes on a storage source). Later: linked, extracted.
+  storage        String   @default("stored")
+  blobId         String?  @map("blob_id") @db.Uuid
+  blob           EvidenceBlob? @relation(fields: [blobId], references: [id])
+  sizeBytes      BigInt   @map("size_bytes")
+  sha256         String
+  sha1           String
+  md5            String
+  /// Hash the uploader supplied (acquisition log); compared on arrival.
+  expectedHash   String?  @map("expected_hash")
+  /// hashed | verified | mismatch
+  hashStatus     String   @default("hashed") @map("hash_status")
+  /// Relative path the file had in an uploaded folder, if any.
+  originalPath   String?  @map("original_path")
+  notes          String?  @db.Text
+  addedById      String   @map("added_by_id") @db.Uuid
+  uploadTokenId  String?  @map("upload_token_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([caseId, folderId])
+  @@index([blobId])
+  @@index([sha256])
+  @@map("evidence_items")
+}
+
+/// A resumable chunked upload into a case's store. Its declared size counts against the
+/// quota while it runs, so parallel uploads cannot overshoot.
+model EvidenceUpload {
+  id             String   @id @default(uuid()) @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  folderId       String?  @map("folder_id") @db.Uuid
+  filename       String
+  /// Path inside an uploaded folder ("Disk/E01/host.E02"); folders are created on completion.
+  relativePath   String?  @map("relative_path")
+  totalBytes     BigInt   @map("total_bytes")
+  receivedBytes  BigInt   @default(0) @map("received_bytes")
+  sourceId       String   @map("source_id") @db.Uuid
+  source         EvidenceStorageSource @relation(fields: [sourceId], references: [id])
+  /// Path relative to the source: staging/<id>.partial.
+  stagingRelPath String   @map("staging_rel_path")
+  expectedHash   String?  @map("expected_hash")
+  /// uploading | complete | cancelled | expired
+  status         String   @default("uploading")
+  itemId         String?  @map("item_id") @db.Uuid
+  uploadedById   String   @map("uploaded_by_id") @db.Uuid
+  uploadTokenId  String?  @map("upload_token_id") @db.Uuid
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([caseId])
+  @@index([status, expiresAt])
+  @@map("evidence_uploads")
+}
+
+/// Chain of custody: one append-only line per action on an item. Kept after the item is
+/// deleted (itemId is a plain column), so a deletion stays on record.
+model EvidenceCustodyEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  itemId     String   @map("item_id") @db.Uuid
+  caseId     String   @map("case_id") @db.Uuid
+  /// added | hashed | verified | hash_mismatch | renamed | moved | notes_changed | previewed | downloaded | sent_to_analysis | deleted
+  action     String
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorEmail String?  @map("actor_email")
+  actorIp    String?  @map("actor_ip")
+  details    Json?
+  at         DateTime @default(now())
+
+  @@index([itemId, at])
+  @@index([caseId, at])
+  @@map("evidence_custody_events")
+}

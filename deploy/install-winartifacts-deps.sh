@@ -251,3 +251,17 @@ runuser -u "$SERVICE_USER" -- bash -lc "
   '${APP_DIR}/.venvs/winartifacts-bits/bin/pip' install --upgrade pip &&
   '${APP_DIR}/.venvs/winartifacts-bits/bin/pip' install bits_parser
 " || echo "WARNING: bits_parser failed to install — BITS job database parsing will be unavailable until installed manually"
+
+# ── Evidence Store default storage source ────────────────────────────────────
+# Not a Windows Artifact dependency, but this is the Core script that runs as root on fresh
+# installs (provision.sh) and on every Core update (forensicator-update.sh's do_install()
+# runs the NEW release's copy), so it is how an existing instance gets the directory.
+# Deliberately outside APP_DIR: the updater snapshots APP_DIR before every update and wipes
+# and restores it on rollback, which would copy (or lose) multi-GB evidence. Admins add
+# more storage (attached drives) in Settings > Evidence Storage.
+EVIDENCE_STORE_DIR="${EVIDENCE_STORE_DIR:-/var/lib/forensicator/evidence-store}"
+if [[ ! -d "$EVIDENCE_STORE_DIR" ]]; then
+  echo "==> Creating the Evidence Store directory ${EVIDENCE_STORE_DIR}"
+  install -d -m 755 "$(dirname "$EVIDENCE_STORE_DIR")"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$EVIDENCE_STORE_DIR"
+fi

@@ -70,6 +70,9 @@ services:
       - "${APP_PORT:-3000}:3000"
     volumes:
       - reports-data:/app/reports-output
+      # Evidence Store default storage source. Add drives as extra bind mounts (read-write,
+      # owned by uid of the forensicator user) and register them in Settings > Evidence Storage.
+      - evidence-store:/var/lib/forensicator/evidence-store
     command: ["web"]
 
   workers:
@@ -83,9 +86,11 @@ services:
     environment: *app-env
     volumes:
       - reports-data:/app/reports-output
+      - evidence-store:/var/lib/forensicator/evidence-store
     command: ["workers"]
 
 volumes:
   postgres-data:
   redis-data:
   reports-data:
+  evidence-store:

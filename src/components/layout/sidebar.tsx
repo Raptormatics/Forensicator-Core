@@ -135,6 +135,7 @@ const NAV: NavItem[] = [
     { label: "API Keys",           href: "/settings/keys" },
     { label: "AI Analysis",        href: "/settings/ai" },
     { label: "Threat Intel Providers", href: "/settings/threat-intel" },
+    { label: "Evidence Storage",   href: "/settings/evidence-storage" },
     { label: "General",            href: "/settings" },
   ]},
   { kind: "link",  label: "Enterprise",       href: "/enterprise",      icon: Sparkles },

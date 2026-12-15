@@ -8,6 +8,8 @@ import {
   MemoryStick, Plus, Search, Upload, X,
 } from "lucide-react";
 import { UploadDropzone, SelectedFileCard, type ValidatedFile } from "@/components/uploads/UploadDropzone";
+import { EvidencePicker, EvidenceSourceToggle, type PickedItem } from "@/components/evidence/evidence-picker";
+import { formatBytes, sendItem, uploadToStore, uploadsPath } from "@/lib/evidence/client-upload";
 import { formatCaseNumber } from "@/lib/cases/case-number";
 
 type CaseOption = {
@@ -61,9 +63,10 @@ export default function UploadRamPage() {
   const [resultId, setResultId]           = useState("");
   const [error, setError]                 = useState("");
 
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
-  const sessionIdRef = useRef<string | null>(null);
-  const cancelledRef = useRef(false);
+  const [source, setSource]       = useState<"new" | "store">("new");
+  const [storeItem, setStoreItem] = useState<PickedItem | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const chosenName = validated?.file.name ?? storeItem?.name ?? "";
 
   useEffect(() => {
     fetch("/api/cases")
@@ -109,140 +112,47 @@ export default function UploadRamPage() {
 
   function handleClear() {
     setValidated(null);
+    setStoreItem(null);
     setPhase("select");
   }
 
   function reset() {
-    setValidated(null); setHostname(""); setAssetName("");
+    setValidated(null); setStoreItem(null); setHostname(""); setAssetName("");
     setIpAddress(""); setNotes(""); setError(""); setOsType("windows");
     setSelectedCase(null); setPhase("case");
     setUploadPercent(0); setResultId("");
   }
 
-  // Uploads in chunks well under any fronting reverse proxy/tunnel's own
-  // body-size cap (e.g. Cloudflare's, enforced at its edge — no
-  // origin-server config can raise it) instead of one giant POST. See
-  // src/app/api/ram-analysis/uploads/chunked/**.
-  type ChunkResult = { receivedBytes: string; totalBytes: string };
-  type ChunkFailure =
-    | { type: "offset_mismatch"; expectedOffset: string }
-    | { type: "aborted" }
-    | { type: "http_error"; message?: string };
-
-  function putChunk(sessionId: string, offset: number, blob: Blob, onProgress: (loaded: number) => void): Promise<ChunkResult> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhrRef.current = xhr;
-      xhr.upload.addEventListener("progress", (e) => {
-        if (e.lengthComputable) onProgress(e.loaded);
-      });
-      xhr.addEventListener("load", () => {
-        let data: Record<string, unknown> | null = null;
-        try { data = JSON.parse(xhr.responseText); } catch { /* handled below */ }
-        if (xhr.status === 200 && data && typeof data.receivedBytes === "string") {
-          resolve(data as unknown as ChunkResult);
-        } else if (xhr.status === 409 && data && typeof data.expectedOffset === "string") {
-          reject({ type: "offset_mismatch", expectedOffset: data.expectedOffset } satisfies ChunkFailure);
-        } else {
-          reject({ type: "http_error", message: typeof data?.message === "string" ? data.message : undefined } satisfies ChunkFailure);
-        }
-      });
-      xhr.addEventListener("error", () => reject({ type: "http_error" } satisfies ChunkFailure));
-      xhr.addEventListener("abort", () => reject({ type: "aborted" } satisfies ChunkFailure));
-      xhr.open("PUT", `/api/ram-analysis/uploads/chunked/${sessionId}/chunk?offset=${offset}`);
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.send(blob);
-    });
-  }
-
+  // New images go into the case's Evidence Store first (resumable chunked upload, see
+  // src/lib/evidence/client-upload.ts), then to RAM Analysis from there.
   async function handleSubmit() {
-    if (!validated?.file || validated.error || !selectedCase) return;
-    const file = validated.file;
-    cancelledRef.current = false;
+    if (!selectedCase) return;
+    if (source === "new" ? !validated?.file || validated.error : !storeItem) return;
     setPhase("uploading");
     setUploadPercent(0);
     setError("");
-
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const initRes = await fetch("/api/ram-analysis/uploads/chunked/init", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          osType, caseId: selectedCase.id, filename: file.name, totalBytes: file.size,
-          hostname: hostname || undefined, assetName: assetName || undefined,
-          ipAddress: ipAddress || undefined, notes: notes || undefined,
-        }),
+      let itemId = storeItem?.id ?? "";
+      if (source === "new" && validated?.file) {
+        itemId = await uploadToStore(selectedCase.id, validated.file, uploadsPath("RAM Analysis", validated.file.name),
+          (p) => setUploadPercent(p.total ? Math.round((p.sent / p.total) * 100) : 100), controller.signal);
+      }
+      const r = await sendItem(itemId, {
+        target: "ram", osType, hostname: hostname || undefined, assetName: assetName || undefined, ipAddress: ipAddress || undefined, notes: notes || undefined,
       });
-      const initData = await initRes.json().catch(() => null);
-      if (!initRes.ok || typeof initData?.sessionId !== "string") {
-        setError(initData?.message ?? "Failed to start upload.");
-        setPhase("error");
-        return;
-      }
-      const sessionId: string = initData.sessionId;
-      const chunkSize: number = initData.chunkSize;
-      sessionIdRef.current = sessionId;
-
-      let offset = 0;
-      while (offset < file.size) {
-        if (cancelledRef.current) return;
-        const chunkStartOffset = offset;
-        const blob = file.slice(chunkStartOffset, Math.min(chunkStartOffset + chunkSize, file.size));
-
-        let attempt = 0;
-        let advanced = false;
-        while (!advanced) {
-          attempt++;
-          try {
-            const result = await putChunk(sessionId, chunkStartOffset, blob, (loaded) => {
-              setUploadPercent(Math.round(((chunkStartOffset + loaded) / file.size) * 100));
-            });
-            offset = Number(result.receivedBytes);
-            advanced = true;
-          } catch (err) {
-            if (cancelledRef.current) return;
-            const failure = err as ChunkFailure;
-            if (failure.type === "aborted") return;
-            if (failure.type === "offset_mismatch") {
-              // Server already has bytes up to a different point than we
-              // thought (e.g. this exact chunk succeeded once already but
-              // we never saw the response) — trust it and reslice from
-              // there rather than treating this as a failed attempt.
-              offset = Number(failure.expectedOffset);
-              break;
-            }
-            if (attempt >= 5) {
-              setError(failure.message ?? "Upload failed after several retries. Check your connection and try again.");
-              setPhase("error");
-              return;
-            }
-            await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 5000)));
-          }
-        }
-      }
-
-      const completeRes = await fetch(`/api/ram-analysis/uploads/chunked/${sessionId}/complete`, { method: "POST" });
-      const completeData = await completeRes.json().catch(() => null);
-      if (completeRes.ok && completeData?.upload) {
-        setResultId(completeData.upload.id);
-        setPhase("done");
-      } else {
-        setError(completeData?.message ?? "Failed to finalize upload.");
-        setPhase("error");
-      }
-    } catch {
-      setError("Network error. Check your connection and try again.");
+      setResultId(r.uploadId);
+      setPhase("done");
+    } catch (e) {
+      if (controller.signal.aborted) { setPhase("details"); return; }
+      setError(e instanceof Error ? e.message : "Upload failed");
       setPhase("error");
     }
   }
 
   function handleCancel() {
-    cancelledRef.current = true;
-    xhrRef.current?.abort();
-    const sessionId = sessionIdRef.current;
-    if (sessionId) {
-      fetch(`/api/ram-analysis/uploads/chunked/${sessionId}`, { method: "DELETE" }).catch(() => {});
-    }
+    abortRef.current?.abort();
     setPhase("details");
   }
 
@@ -257,7 +167,7 @@ export default function UploadRamPage() {
       <div className="flex min-h-screen items-center justify-center">
         <div className="w-full max-w-sm text-center">
           <Upload className="mx-auto h-10 w-10 text-teal-400 mb-4" />
-          <p className="text-zinc-300 font-medium">Uploading {validated?.file.name}…</p>
+          <p className="text-zinc-300 font-medium">{source === "new" ? `Adding ${chosenName} to the Evidence Store…` : `Sending ${chosenName} to RAM Analysis…`}</p>
           <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
             <div className="h-full rounded-full bg-teal-500 transition-all duration-200" style={{ width: `${uploadPercent}%` }} />
           </div>
@@ -278,7 +188,7 @@ export default function UploadRamPage() {
           <CheckCircle2 className="mx-auto h-10 w-10 text-teal-400 mb-4" />
           <p className="text-zinc-100 text-lg font-medium">Memory image queued for analysis</p>
           <p className="text-sm text-zinc-400 mt-1 mb-1 flex items-center justify-center gap-1.5">
-            <Clock className="h-3.5 w-3.5" /> {validated?.file.name} will be parsed in the background.
+            <Clock className="h-3.5 w-3.5" /> {chosenName} will be parsed in the background.
           </p>
           <p className="text-xs text-zinc-600 mb-6">Volatility3 analysis can take anywhere from minutes to over an hour depending on image size.</p>
           <div className="flex gap-3 justify-center">
@@ -432,6 +342,14 @@ export default function UploadRamPage() {
               )}
             </div>
 
+            <EvidenceSourceToggle value={source} onChange={setSource} />
+            {source === "store" && selectedCase ? (
+              <EvidencePicker caseId={selectedCase.id} mode="file" selectedId={storeItem?.id}
+                onPickFile={(it) => { setStoreItem(it); setValidated(null); setPhase("details"); }}
+                reject={(it) => !OS_OPTIONS.find((o) => o.value === osType)!.extensions.some((x) => it.name.toLowerCase().endsWith(x))
+                  ? `Not a ${osType} memory image extension (${OS_OPTIONS.find((o) => o.value === osType)!.extensions.join(", ")})`
+                  : Number(it.sizeBytes) > MAX_RAM_BYTES ? "Over the RAM image size limit" : null} />
+            ) : (
             <UploadDropzone
               key={osType}
               onFile={handleFileSelected}
@@ -440,16 +358,22 @@ export default function UploadRamPage() {
               maxSizeBytes={MAX_RAM_BYTES}
               fileKindLabel="memory image"
             />
+            )}
           </div>
         )}
 
         {/* Phase: details */}
-        {phase === "details" && validated && (
+        {phase === "details" && (validated || storeItem) && (
           <div className="space-y-8">
             <CaseBanner selectedCase={selectedCase} />
-            <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} />
+            {validated ? <SelectedFileCard file={validated.file} error={validated.error} onClear={handleClear} /> : storeItem && (
+              <div className="flex items-center justify-between rounded-xl border border-teal-800 bg-teal-950/20 px-4 py-3 text-sm">
+                <span className="text-zinc-200">{storeItem.name} <span className="text-zinc-500">· {formatBytes(storeItem.sizeBytes)} · from the Evidence Store · {osType}</span></span>
+                <button onClick={handleClear} className="text-xs text-zinc-500 hover:text-zinc-300">Change</button>
+              </div>
+            )}
 
-            {!validated.error && (
+            {!validated?.error && (
               <>
                 <div>
                   <h2 className="text-sm font-semibold text-zinc-300 mb-3">
@@ -485,7 +409,7 @@ export default function UploadRamPage() {
                 </div>
               </>
             )}
-            {validated.error && (
+            {validated?.error && (
               <button onClick={handleClear} className="w-full rounded-lg border border-zinc-700 px-4 py-2.5 text-sm text-zinc-400 hover:bg-zinc-800">
                 Choose a different file
               </button>

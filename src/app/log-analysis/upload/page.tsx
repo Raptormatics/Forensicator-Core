@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDropzone } from "react-dropzone";
+import { EvidencePicker, EvidenceSourceToggle, type PickedItem } from "@/components/evidence/evidence-picker";
+import { sendItem, uploadToStore, uploadsPath } from "@/lib/evidence/client-upload";
 import {
   AlertCircle, ArrowLeft, CheckCircle2, ChevronDown, ChevronRight,
   Folder, FileText, Loader2, Plus, ScrollText, Search, Upload, X
@@ -55,7 +57,12 @@ export default function UploadLogPage() {
   // ── Upload form state ────────────────────────────────────────────────────
   const [phase, setPhase]           = useState<Phase>("case");
   const [file, setFile]             = useState<File | null>(null);
-  const fileIsEvtx = !!file && file.name.toLowerCase().endsWith(".evtx");
+  const [source, setSource]         = useState<"new" | "store">("new");
+  const [storeItem, setStoreItem]   = useState<PickedItem | null>(null);
+  const [storePct, setStorePct]     = useState<number | null>(null);
+  const fileIsEvtx = source === "new"
+    ? !!file && file.name.toLowerCase().endsWith(".evtx")
+    : !!storeItem && (storeItem.kind === "evtx" || storeItem.name.toLowerCase().endsWith(".evtx"));
   const [sourceType, setSourceType] = useState<string>("");
   const [hostname, setHostname]     = useState("");
   const [assetName, setAssetName]   = useState("");
@@ -148,39 +155,41 @@ export default function UploadLogPage() {
   });
 
   async function handleSubmit() {
-    if (!file || (!sourceType && !fileIsEvtx) || !selectedCase) return;
+    if (!selectedCase || (!sourceType && !fileIsEvtx)) return;
+    if (source === "new" ? !file : !storeItem) return;
+    if (source === "new" && file && file.size > (fileIsEvtx ? 256 : 50) * 1024 * 1024) {
+      setError(fileIsEvtx ? "Maximum .evtx file size is 256 MB." : "Maximum log file size is 50 MB.");
+      setPhase("error");
+      return;
+    }
     setPhase("uploading");
     setError("");
     try {
-      const form = new FormData();
-      form.append("file", file);
+      // New files go into the case's Evidence Store first, then to Log Analysis from there.
+      let itemId = storeItem?.id ?? "";
+      if (source === "new" && file) {
+        setStorePct(0);
+        itemId = await uploadToStore(selectedCase.id, file, uploadsPath("Log Analysis", file.name),
+          (p) => setStorePct(p.total ? Math.round((p.sent / p.total) * 100) : 100), new AbortController().signal);
+      }
+      setStorePct(null);
       // Raw .evtx is converted to Event XML server-side and always decoded
       // as windows-event, whatever decoder is (or isn't) selected.
-      form.append("sourceType", sourceType || "windows-event");
-      form.append("caseId", selectedCase.id);
-      if (hostname) form.append("hostname", hostname);
-      if (assetName) form.append("assetName", assetName);
-      if (ipAddress) form.append("ipAddress", ipAddress);
-      if (notes) form.append("notes", notes);
-
-      const res = await fetch("/api/log-analysis/uploads", { method: "POST", body: form });
-      const data = await res.json();
-
-      if (!res.ok) {
-        setError(data.message ?? data.error ?? "Upload failed");
-        setPhase("error");
-        return;
-      }
-      setResultId(data.upload?.id ?? "");
+      const r = await sendItem(itemId, {
+        target: "log", sourceType: sourceType || undefined,
+        hostname: hostname || undefined, assetName: assetName || undefined, ipAddress: ipAddress || undefined, notes: notes || undefined,
+      });
+      setResultId(r.uploadId);
       setPhase("done");
     } catch (e) {
+      setStorePct(null);
       setError(e instanceof Error ? e.message : "Upload failed");
       setPhase("error");
     }
   }
 
   function reset() {
-    setFile(null); setSourceType(""); setHostname(""); setAssetName("");
+    setFile(null); setStoreItem(null); setSourceType(""); setHostname(""); setAssetName("");
     setIpAddress(""); setNotes(""); setError("");
     setSelectedCase(null); setPhase("case");
   }
@@ -191,14 +200,14 @@ export default function UploadLogPage() {
     return c.title.toLowerCase().includes(q) || formatCaseNumber(c.caseSeq).toLowerCase().includes(q);
   });
 
-  const canSubmit = !!file && (!!sourceType || fileIsEvtx) && phase === "upload";
+  const canSubmit = (source === "new" ? !!file : !!storeItem) && (!!sourceType || fileIsEvtx) && phase === "upload";
 
   if (phase === "uploading") {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="text-center">
           <Loader2 className="mx-auto h-10 w-10 animate-spin text-teal-400 mb-4" />
-          <p className="text-zinc-300 font-medium">Parsing and analyzing your log file…</p>
+          <p className="text-zinc-300 font-medium">{storePct !== null ? `Adding the file to the Evidence Store… ${storePct}%` : "Parsing and analyzing your log file…"}</p>
           <p className="text-sm text-zinc-500 mt-1">Normalizing events and extracting IOCs</p>
         </div>
       </div>
@@ -345,6 +354,11 @@ export default function UploadLogPage() {
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-teal-900 text-xs text-teal-300">1</span>
                 Select Log File
               </h2>
+              {selectedCase && <EvidenceSourceToggle value={source} onChange={setSource} />}
+              {source === "store" && selectedCase ? (
+                <EvidencePicker caseId={selectedCase.id} mode="file" selectedId={storeItem?.id} onPickFile={setStoreItem}
+                  reject={(it) => Number(it.sizeBytes) > (it.name.toLowerCase().endsWith(".evtx") ? 256 : 50) * 1024 * 1024 ? "Over the Log Analysis size limit (50 MB, 256 MB for .evtx)" : null} />
+              ) : (
               <div
                 {...getRootProps()}
                 className={`relative flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-6 py-12 cursor-pointer transition-colors ${
@@ -377,6 +391,7 @@ export default function UploadLogPage() {
                   </>
                 )}
               </div>
+              )}
             </div>
 
             <div>

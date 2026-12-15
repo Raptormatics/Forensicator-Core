@@ -1,0 +1,350 @@
+# Evidence Store and disk images
+
+Status: decisions taken 2026-12-15 (see §11); phases 1a and 1b built (§12). Core feature, in
+every edition (not Enterprise).
+
+Inspired by Kogarasu's disk explorer (github.com/23r0534zxt/kogarasu, MIT). Kogarasu is a
+single-analyst local tool; Core is a multi-user, multi-organization server, so the design
+below keeps its ideas (read images in place, page through folders, collect single files
+with provenance, run the artifact parsers over an image) and replaces the parts that only
+work for one trusted user on their own machine.
+
+## 1. Goals
+
+1. **One place for a case's evidence.** Every case gets an Evidence Store: a folder tree
+   holding disk images, memory images, PCAPs, collector output, log exports and any other
+   file. Analysts push files once and send them to any analysis from there, instead of
+   uploading the same file again on each analysis page.
+2. **Disk images without copying them through the browser.** Images can be uploaded
+   (resumable, any size the disk holds) or, more usefully, read in place from storage the
+   Core server mounts (NAS, SAN, USB): nothing is copied until the analyst asks for it.
+3. **A disk explorer.** Browse partitions and folders of an image, preview files, collect
+   single files into the case with their hash and origin.
+4. **Analyse image.** Extract the same files the collector gathers and run them through the
+   existing Host Artifacts pipeline, so every parser and rule works on disk images too.
+5. **Chain of custody.** Every item is hashed on arrival and every action on it (added,
+   linked, collected, previewed, downloaded, sent to analysis, deleted) is logged with who
+   and when.
+
+Not in scope for the first version: carving, unallocated-space search, full-text indexing
+of image contents, editing or writing to evidence, cloud object storage backends (a later
+driver, see §9).
+
+## 2. Concepts
+
+| Concept | Meaning |
+|---|---|
+| **Evidence item** | One file in a case's store. Either **stored** (its bytes live in Core's evidence directory) or **linked** (it stays on an evidence location and Core only records where it is and its hash). |
+| **Folder** | Analyst-made folders inside a case's store (`/Host-01/Disk`, `/Firewall exports`). Pure organization: no effect on processing. |
+| **Evidence location** | A read-only directory on the Core server (NFS, SMB, USB, local disk) that an admin registers and assigns to organizations. Users browse it and link or copy files from it into a case. |
+| **Image** | An evidence item Core recognised as a disk image (E01, raw/dd, split raw, VMDK, VHD/VHDX, VDI, QCOW2). It gets the disk explorer and Analyse image. |
+| **Custody event** | One line of the item's chain-of-custody log. Append-only. |
+
+## 3. Getting evidence in
+
+| Route | How | Notes |
+|---|---|---|
+| **Browser upload** | Chunked, resumable upload (the pattern Host Artifacts staged uploads and RAM chunked uploads already use), hashed while it arrives. Folder upload keeps relative paths. | Size limited by a per-org quota and free disk space, checked before the upload starts and again before each chunk. |
+| **Collector push** | Collection upload tokens (`fut_…`) gain an "evidence store" scope: the collector's v4.4.0 upload sends its folder into `/<hostname>/<collection>` in the case's store. | Same token limits as today: one case, a time limit, one host. Write-only. |
+| **Evidence location** | Browse a location, select files, choose **Link** (no copy) or **Copy into case**. | Linking is instant even for multi-terabyte images. Hash computed in a background job; the item shows "hashing" until done. |
+| **API** | Same chunked endpoints with an API key. | For scripted acquisition pipelines. |
+
+Every route ends the same way: an `EvidenceItem` with SHA-256 (and MD5/SHA-1 if the
+org asks, for matching acquisition reports), size, original name and path, and a custody
+event. If the uploader supplied an expected hash (acquisition log), Core compares it and
+marks the item **verified** or **hash mismatch**.
+
+For E01 images Core also reads the hash the acquisition tool stored inside the EWF
+container and compares it with the image data it can read: a mismatch is shown on the item.
+
+## 4. Storage
+
+### 4.1 Storage sources (Settings > Evidence storage)
+
+Stored evidence can be large and organizations often want it on drives of their own
+choosing, so where it lives is not a single directory setting but a list of **storage
+sources** an instance admin manages:
+
+| Field | Meaning |
+|---|---|
+| Name | Shown to admins, e.g. "Internal", "Evidence array 1" |
+| Path | A directory on the Core server: the default data directory or any attached drive or mount |
+| Accepts new evidence | Off = existing items stay readable, nothing new is written there (draining a drive) |
+| Organizations | Which organizations may store on it; empty = all |
+| Reserve | Free space always left untouched (default 10 GB or 5 %, whichever is larger) |
+
+- Core creates a default source on first use: `<data dir>/evidence-store`.
+- The page shows each source's total, used and free space (from the file system) and how
+  much evidence each holds. Core refuses a path inside its application directory, and a
+  path that is not writable by the service user.
+- **Choosing a source for a new item:** among enabled sources allowed for the case's
+  organization, the one with the most free space after its reserve. An item never spans
+  sources; its row records which source holds it.
+- **Expanding:** attach a drive, add it as a source, and new evidence flows there; or
+  raise an organization's quota (§4.3).
+- Removing a source is only possible when it holds no items.
+
+### 4.2 Layout on each source
+
+```
+<source path>/
+  blobs/<org>/ab/cd/<sha256>         stored items, content-addressed, read-only (0440)
+  staging/<uploadId>.partial         uploads in progress
+```
+
+- **Content-addressed blobs.** The same file pushed twice (or to two cases of the same org)
+  is stored once per source. Deleting an item only removes the blob when no other item
+  points at it. Deduplication never crosses organizations: the blob path includes the
+  org id, so one org's upload can never tell it whether another org holds the same file.
+- **Linked items** store the location id and the path relative to its root, never an
+  absolute path. If the location is unmounted, the item shows **unavailable** and nothing
+  else breaks.
+- **Sending to analysis.** Today the analysis pipelines move a staged file into their own
+  folder (`rename`). Sending a store item must not consume it: hardlink when the analysis
+  folder is on the same file system, copy otherwise (with a free-space check), and for
+  linked items read the file at its location. The pipelines get a small "existing file"
+  input next to their upload input; their parsers do not change.
+
+### 4.3 Quotas
+
+- Every organization has an evidence quota; **default 500 GB**, editable per organization
+  by an instance admin (any size, or unlimited), so it can be expanded at any time.
+- **Everything stored counts**, processed or not: stored and extracted items, counted once
+  per blob. Uploads in progress count with their full declared size, so parallel uploads
+  cannot overshoot. Linked items (§5) use no Core storage and do not count.
+- An upload or copy that would exceed the quota, or leave a source below its reserve, is
+  refused before it starts, with how much is used and free.
+- Single-organization instances without organizations use one instance-wide quota.
+
+## 5. Evidence locations (in place, read-only)
+
+Kogarasu lets the user type any path inside the container. On a shared server that would
+expose the whole file system, so Core uses admin-registered locations:
+
+- **Settings > Evidence locations** (instance admin): name, server path, organizations
+  allowed to use it, optional note. The path must exist and must not be inside Core's own
+  data or application directories.
+- Every file request is resolved with `realpath` and refused unless it stays under the
+  location's root (no `..`, no symlink escapes).
+- Files are opened read-only (`O_RDONLY`, `O_NOFOLLOW` on the final component). Admins are
+  told to mount locations read-only as well; Core shows a warning if the mount is writable.
+- **Docker installs:** a location is a bind mount added to the Core and worker containers
+  (`-v /mnt/evidence:/evidence:ro`), exactly Kogarasu's approach, then registered in
+  Settings. **Appliance installs:** any mount point on the server.
+
+## 6. Disk images
+
+### 6.1 Reading images
+
+A Python helper reads images by random access, the same way the existing parsers run
+(subprocess, JSON lines on stdout):
+
+```
+image-read.py open    <item>                 -> image type, size, stored hashes, partitions, file systems
+image-read.py list    <item> <part> <path> <offset> [sort] [filter]  -> one page of entries (default 500)
+image-read.py stat    <item> <part> <path>   -> full metadata of one entry
+image-read.py read    <item> <part> <path> <offset> <length>   -> bytes (preview, collect)
+image-read.py extract <item> <profile> <out> -> files for Analyse image
+```
+
+- **Stateless paging, as in Kogarasu.** Each request opens the image, walks to one folder
+  and returns one page; nothing is held open between requests, so a 4 TB image costs only
+  the metadata reads of the folder shown.
+- **Open cost.** Opening a large split E01 reads its section tables, which can take a
+  second or more. Phase 2 measures it on real images; if folder clicks are slower than
+  about 500 ms, add a small long-running image service (Python, one per worker host) that
+  keeps recently used images open, with an LRU limit and idle timeout. The API stays the
+  same, so the UI does not change.
+- **Cached facts.** Partition table, file systems and stored hashes are saved on the image
+  row after the first open, so listing a case's images never reopens them.
+
+### 6.2 Library choice and licensing (decision needed)
+
+Core is licensed under the **Business Source License 1.1** with a use restriction, not an
+open source licence. AGPL-3.0 forbids adding restrictions, so AGPL code cannot become
+part of Core's own code. Fox-IT's `dissect.target` and `dissect.fve` (what Kogarasu uses)
+are AGPL-3.0-or-later.
+
+| Option | Libraries | Licence | Coverage |
+|---|---|---|---|
+| **A. libyal (recommended for v1)** | Images: pyewf, pyvmdk, pyvhdi, pyqcow. Volumes: pyvsmbr, pyvsgpt, pyvslvm, pyvshadow (VSS), pybde (BitLocker). File systems: pyfsntfs, pyfsext, pyfshfs, pyfsapfs, pyfsfat | LGPL-3.0 | E01, raw, split raw, VMDK, VHD/VHDX, QCOW2; MBR, GPT, LVM, VSS; NTFS, ext2/3/4, HFS+, APFS, FAT/exFAT; BitLocker. Core already ships libyal (pyesedb, pyfsntfs, pyscca), built by `deploy/install-winartifacts-deps.sh`. VDI not covered. Several of these (libfsfat, libfsext, libfshfs, libvsgpt) are marked experimental upstream, so phase 2 tests each one on real images before enabling it. |
+| **B. dissect in a separate AGPL helper** | dissect.target, dissect.fve, … | AGPL-3.0 | Broader (VDI, XFS, Btrfs, more quirks handled), pure Python, simpler to install. Only possible if the helper script is published under AGPL as a separate program and Core talks to it only over the command line/JSON, never by importing it. Needs legal confirmation. |
+| C. The Sleuth Kit (pytsk3) | pytsk3 + libewf | Mixed (IPL/CPL/Apache, some GPL parts) | Mature, but adds a second stack next to libyal. |
+
+Recommendation: **A**. It keeps everything under licences compatible with BSL, reuses the
+build path Core already has, and covers the formats seen in practice. The helper's
+interface (§6.1) is library-neutral, so B can be added later as an optional extra if the
+licensing route is confirmed.
+
+### 6.3 Disk explorer (UI)
+
+- **Left:** partitions and file systems, then the folder tree (loaded per folder).
+- **Main:** paged folder listing: name, size, created/modified/accessed/changed times,
+  type, deleted flag (NTFS entries still in the MFT), and for NTFS the `$FILE_NAME`
+  times and alternate data streams. Sort and filter by name and type. Breadcrumb, back,
+  forward, up. **Go to path** box.
+- **Details pane:** full metadata, NTFS record number and sequence, owner SID, the
+  item's custody and where it came from.
+- **Preview:** first 64 KB as text or hex; images rendered through the same sandboxed
+  route as the RDP/thumbcache images (`nosniff`, `CSP: sandbox`). Never rendered as HTML.
+- **Collect:** copy a file (or a folder, recursively, with a size limit) into the case's
+  store under `/Collected from <image>/…`, hashed, with the image, partition, file system
+  and original path recorded on the new item.
+- **Download:** only through Collect (so it is hashed and logged first), and audited.
+- **BitLocker:** a volume shows as locked; the analyst enters a recovery key or password.
+  The key is kept in server memory for that session only (never in the database or logs),
+  exactly as Kogarasu does.
+
+### 6.4 Analyse image
+
+1. The analyst picks an image and a profile: **Windows** (default when NTFS with
+   `\Windows` is found), **Linux**, **macOS**.
+2. The extract step copies the files the collector would collect, using the same lists:
+   Windows = the `-WINARTIFACTS` set (hives with their logs, Amcache, `$MFT`, `$UsnJrnl:$J`,
+   `$LogFile`, SRUM, Prefetch, LNK, Jump Lists, Recycle Bin, WER, BITS, scheduled tasks,
+   PCA, browser databases, WebCache, RDP cache, transcripts, OpenSSH, hosts, firewall
+   log, WLAN, SCCM, WSL …) plus every `.evtx`. VSS snapshots inside the image are
+   offered as extra sources (libvshadow).
+3. It writes them under the same folder layout the collector produces
+   (`WindowsArtifacts/…`) with a `CollectionManifest` whose entries record the source as
+   `image:<itemId>:<partition>:<path>` and the SHA-256 of each extracted file.
+4. It then creates a Host Artifacts upload from that folder through the existing
+   collector-folder path, and sends the `.evtx` files to Log Analysis. No parser changes.
+5. The collection page shows **Source: disk image** with a link back to the image.
+
+Profiles are shared code with the collectors' lists so the two never drift: one
+definition file per platform, read by the extract step and checked against the collector
+in a test.
+
+## 7. Data model (sketch)
+
+```prisma
+model EvidenceLocation {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  rootPath      String   @map("root_path")
+  organizations EvidenceLocationOrg[]
+  enabled       Boolean  @default(true)
+}
+
+model EvidenceFolder {
+  id        String  @id @default(uuid()) @db.Uuid
+  caseId    String  @map("case_id") @db.Uuid
+  parentId  String? @map("parent_id") @db.Uuid
+  name      String
+  @@unique([caseId, parentId, name])
+}
+
+model EvidenceItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  folderId       String?  @map("folder_id") @db.Uuid
+  name           String
+  kind           String   // file | image | memory | pcap | collection
+  storage        String   // stored | linked | extracted
+  blobSha256     String?  @map("blob_sha256")        // stored/extracted
+  locationId     String?  @map("location_id") @db.Uuid // linked
+  locationPath   String?  @map("location_path")
+  sizeBytes      BigInt   @map("size_bytes")
+  sha256         String?
+  md5            String?
+  sha1           String?
+  expectedHash   String?  @map("expected_hash")
+  hashStatus     String   @default("pending") // pending | hashed | verified | mismatch
+  derivedFromId  String?  @map("derived_from_id") @db.Uuid // collected/extracted from an image
+  derivedPath    String?  @map("derived_path")              // partition + path inside it
+  imageInfo      Json?    @map("image_info")                // cached partitions, file systems, stored hashes
+  status         String   @default("ready") // uploading | hashing | ready | unavailable | deleted
+  addedById      String   @map("added_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+}
+
+model EvidenceCustodyEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  itemId    String   @map("item_id") @db.Uuid
+  action    String   // added | linked | hashed | verified | previewed | collected | downloaded | sent_to_analysis | moved | deleted
+  actorId   String?  @map("actor_id") @db.Uuid
+  tokenId   String?  @map("token_id") @db.Uuid  // collector pushes
+  details   Json?
+  at        DateTime @default(now())
+}
+```
+
+Analysis uploads (Host Artifacts, Log, PCAP, RAM) get an optional `evidenceItemId` so a
+result always points back to the item it came from.
+
+## 8. Rules that already exist and must keep working
+
+- **Closed cases are frozen** (`guardCaseOpen`): browsing and preview only. No uploads,
+  Collect, Analyse image, moves, renames or deletes (decision 4).
+- **Legal hold** (Enterprise) blocks deletion: `guardDeletion()` is called on item delete.
+- **Archive** (soft archive, and Enterprise archive export/retention): stored and
+  extracted blobs are part of the case's export bundle; linked items are listed in the
+  bundle's manifest with their location and hash, not copied.
+- **Org scoping** on every route (`canAccessOrg`), and evidence locations only offered to
+  their assigned organizations.
+- **Upload tokens** stay write-only: a token can add items to its case's store, never
+  list or read them.
+
+## 9. Security notes
+
+- Evidence is hostile input: no file is ever executed, opened by a viewer on the server,
+  or rendered as HTML. Parsers run as the service user with the existing timeouts.
+- Image parsing runs in the helper subprocess, so a crash or hang in a library on a
+  malformed image cannot take the app down; timeouts per request.
+- Preview and download responses: `Content-Disposition: attachment` for downloads,
+  `nosniff`, `CSP: sandbox`.
+- Disk-space guard: uploads, copies and extractions refuse to start when they would leave
+  less than a configurable reserve free.
+- Later: an S3/Azure blob driver for stored items, reusing the Enterprise archive-storage
+  drivers' interface (Core would ship the local driver only).
+
+## 10. Phases
+
+| Phase | Delivers | Depends on |
+|---|---|---|
+| **1a. Evidence Store** | Storage sources and quotas (Settings), case Evidence page: folders, chunked resumable upload, hashing, expected-hash check, custody log, download, move/rename, delete with guards | — |
+| **1b. Store ↔ analyses** | "Send to Host Artifacts / Log / PCAP / RAM", and each analysis upload page offering "pick from the Evidence Store or upload new" | 1a |
+| **2. Locations + disk explorer** | Admin evidence locations, link/copy, image detection, `image-read.py` (libyal), explorer with preview and Collect, E01 stored-hash check | 1 |
+| **3. Analyse image** | Windows profile extraction into Host Artifacts + EVTX to Log Analysis, VSS snapshots | 2 |
+| **4. Collector push + more** | Upload tokens into the store, Linux/macOS profiles, BitLocker, NTFS deleted entries, image service if paging is slow | 2–3 |
+
+Each phase ships on its own and is useful alone. The report studio design follows this
+one and will cite store items and image paths as evidence sources.
+
+## 11. Decisions (2026-12-15)
+
+1. **Library:** libyal (option A).
+2. **Storage:** admin-managed storage sources, including attached drives (§4.1); default
+   quota 500 GB per organization, expandable per organization; unprocessed evidence
+   counts (§4.3).
+3. **Upload pages:** the analysis upload pages become "pick from the Evidence Store or
+   upload new", and new uploads land in the store.
+4. **Closed cases:** browsing and preview only (no Collect, Analyse image, uploads,
+   moves or deletes).
+
+## 12. As built (phases 1a and 1b, 2026-12-15)
+
+- **Store:** `src/prisma/schema/evidence-store.prisma` (migration `20261215090000_add_evidence_store`),
+  `src/lib/evidence/` (store, access, upload hashing, send), routes under `/api/cases/[id]/evidence/**`,
+  `/api/evidence/**` and `/api/settings/evidence-storage/**`, pages `/cases/[id]/evidence` and
+  `/settings/evidence-storage`, case-page panel. Upload sessions expire after 7 days; the hourly
+  staged-upload sweep also removes abandoned evidence uploads.
+- **Default source** `/var/lib/forensicator/evidence-store` (`EVIDENCE_STORE_DIR`), created by
+  `deploy/install-winartifacts-deps.sh` (fresh installs and every Core update) and a Docker volume.
+  Default quota `EVIDENCE_DEFAULT_QUOTA_GB` (500).
+- **Closed cases:** browse, preview and download (download added: it reads, and is in the custody log).
+- **Deleting a case** is refused while it holds evidence items or uploads in progress.
+- **Enterprise roles** `read_only` and `auditor` can view and download, not change.
+- **Send to analysis** (`src/lib/evidence/send.ts`): Log (decoder, or EVTX), PCAP, RAM (OS type)
+  per item; Host Artifacts per folder of collector output (its Linux/macOS logs to Log Analysis).
+  The analysis gets a hardlink to the read-only blob (a copy across file systems) in its own
+  directory; each analysis's own size limits apply unchanged. `createLogUpload()`
+  (`src/lib/log-analysis/create-upload.ts`) is shared with the log upload route.
+- **Upload pages:** Log, PCAP and RAM offer "Upload a new file" (into the store under
+  `Uploads/<analysis>/<time>/`, then sent) or "From the Evidence Store". Host Artifacts: a collector
+  folder alone goes through the store the same way, a store folder can be picked; the individual
+  file fields (hives, Prefetch, …) still upload directly.
+- **Not done:** an `evidenceItemId` column on the analysis uploads (the link is the custody log
+  entry and the upload's notes), collector `-UPLOAD CORE` pushing into the store (phase 4).

@@ -8,6 +8,8 @@ import {
   FileSearch, Plus, Search, Upload, X, File as FileIcon,
 } from "lucide-react";
 import { formatCaseNumber } from "@/lib/cases/case-number";
+import { EvidencePicker, type PickedFolder } from "@/components/evidence/evidence-picker";
+import { folderIdByPath, sendFolder, uploadToStore, uploadsPath, type SendResponse } from "@/lib/evidence/client-upload";
 import { classifyForUpload, collectorRelativePath, hostnameFromCollectorPath } from "@/lib/windows-artifacts/collector-layout";
 
 type CaseOption = { id: string; caseSeq: number; title: string; status: string; severity: string };
@@ -218,6 +220,8 @@ export default function UploadWindowsArtifactsPage() {
   const [stagingLabel, setStagingLabel] = useState<string | null>(null);
   const [resultId, setResultId] = useState("");
   const [logResult, setLogResult] = useState<{ sent: number; failed: { name: string; reason: string }[] } | null>(null);
+  const [storeResult, setStoreResult] = useState<SendResponse | null>(null);
+  const storeAbortRef = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const [maxTotalBytes, setMaxTotalBytes] = useState(DEFAULT_MAX_TOTAL_BYTES);
 
@@ -274,7 +278,7 @@ export default function UploadWindowsArtifactsPage() {
     setWerReportFiles([]); setWerDumpFiles([]); setRecycleBinFiles([]); setNotificationFiles([]);
     setSearchedbFile(null); setQuarantineEntryFiles([]); setQuarantineResourceFiles([]);
     setQmgr0File(null); setQmgr1File(null);
-    setHostname(""); setNotes(""); setError("");
+    setHostname(""); setNotes(""); setError(""); setStoreResult(null);
     setSelectedCase(null); setPhase("case");
     setUploadPercent(0); setResultId("");
   }
@@ -300,6 +304,9 @@ export default function UploadWindowsArtifactsPage() {
     (searchedbFile?.size ?? 0) +
     quarantineEntryFiles.reduce((s, f) => s + f.size, 0) + quarantineResourceFiles.reduce((s, f) => s + f.size, 0) +
     (qmgr0File?.size ?? 0) + (qmgr1File?.size ?? 0);
+
+  const collectorBytes = collector?.upload.reduce((s, f) => s + f.file.size, 0) ?? 0;
+  const collectorOnly = !!collector && collector.upload.length > 0 && totalBytes === collectorBytes;
 
   const hasAnyFile = !!(
     systemFile.file || softwareFile.file || securityFile.file || amcacheFile.file || samFile.file || defaultFile.file ||
@@ -412,6 +419,12 @@ export default function UploadWindowsArtifactsPage() {
     if (totalBytes > maxTotalBytes) {
       setError(`Combined upload (${(totalBytes / 1024 / 1024).toFixed(0)} MB) exceeds the ${(maxTotalBytes / 1024 / 1024).toFixed(0)} MB limit for one collection.`);
       setPhase("error");
+      return;
+    }
+    // A collector folder on its own goes into the case's Evidence Store first, then to Host
+    // Artifacts from there. Individually picked files (the fields below) still upload directly.
+    if (collectorOnly) {
+      await submitCollectorViaStore();
       return;
     }
     cancelledRef.current = false;
@@ -651,6 +664,69 @@ export default function UploadWindowsArtifactsPage() {
   function handleCancel() {
     cancelledRef.current = true;
     xhrRef.current?.abort();
+    storeAbortRef.current?.abort();
+  }
+
+  async function finishFromStore(r: SendResponse) {
+    setStoreResult(r);
+    setResultId(r.target === "host_artifacts" ? r.uploadId : "");
+    setStagingLabel(null);
+    setPhase("done");
+  }
+
+  async function submitCollectorViaStore() {
+    if (!collector || !selectedCase) return;
+    const files = [...collector.upload, ...collector.logs];
+    const total = files.reduce((n, f) => n + f.file.size, 0) || 1;
+    const name = (hostname.trim() || collector.rootLabel || "collection").replace(/[\\/]+/g, "_");
+    const root = uploadsPath("Host Artifacts", name);
+    const controller = new AbortController();
+    storeAbortRef.current = controller;
+    cancelledRef.current = false;
+    setPhase("uploading");
+    setUploadPercent(0);
+    setError("");
+    const sentBytes = new Map<string, number>();
+    try {
+      let next = 0, done = 0;
+      const worker = async () => {
+        for (let i = next++; i < files.length; i = next++) {
+          const f = files[i];
+          await uploadToStore(selectedCase.id, f.file, `${root}/${f.relPath}`, (p) => {
+            sentBytes.set(f.relPath, p.sent);
+            const sent = [...sentBytes.values()].reduce((a, b) => a + b, 0);
+            setUploadPercent(Math.round((sent / total) * 100));
+          }, controller.signal);
+          done++;
+          setStagingLabel(`Adding the collection to the Evidence Store (${done}/${files.length} files)…`);
+        }
+      };
+      setStagingLabel(`Adding the collection to the Evidence Store (0/${files.length} files)…`);
+      await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker));
+      setStagingLabel("Sending the collection to Host Artifacts…");
+      const folderId = await folderIdByPath(selectedCase.id, "/" + root);
+      if (!folderId) throw new Error("The uploaded folder was not found in the Evidence Store.");
+      await finishFromStore(await sendFolder(selectedCase.id, folderId, { hostname: hostname.trim() || undefined, notes: notes.trim() || undefined }));
+    } catch (e) {
+      setStagingLabel(null);
+      if (controller.signal.aborted) { setPhase("select"); return; }
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase("error");
+    }
+  }
+
+  async function sendStoreFolder(folder: PickedFolder) {
+    if (!selectedCase) return;
+    setPhase("uploading");
+    setUploadPercent(100);
+    setStagingLabel(`Sending ${folder.path} to Host Artifacts…`);
+    try {
+      await finishFromStore(await sendFolder(selectedCase.id, folder.id, { hostname: hostname.trim() || undefined, notes: notes.trim() || undefined }));
+    } catch (e) {
+      setStagingLabel(null);
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase("error");
+    }
   }
 
   const filteredCases = cases.filter(c => {
@@ -686,6 +762,7 @@ export default function UploadWindowsArtifactsPage() {
           <p className="text-sm text-zinc-400 mt-1 mb-1 flex items-center justify-center gap-1.5">
             <Clock className="h-3.5 w-3.5" /> Each file will be parsed independently in the background.
           </p>
+          {storeResult?.detail && <p className="mt-2 text-sm text-zinc-400">{storeResult.detail}.</p>}
           {logResult && (
             <div className="mt-3 text-sm">
               <p className="text-zinc-300">
@@ -703,7 +780,7 @@ export default function UploadWindowsArtifactsPage() {
             <button onClick={reset} className="rounded-lg border border-zinc-700 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800">
               Upload another
             </button>
-            <button onClick={() => router.push(`/host-artifacts/${resultId}`)} className="rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white hover:bg-teal-500">
+            <button onClick={() => router.push(resultId ? `/host-artifacts/${resultId}` : "/log-analysis")} className="rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white hover:bg-teal-500">
               View Status →
             </button>
           </div>
@@ -820,6 +897,15 @@ export default function UploadWindowsArtifactsPage() {
         {phase === "select" && selectedCase && (
           <div className="space-y-6">
             <CaseBanner selectedCase={selectedCase} onChangeCase={() => setPhase("case")} />
+
+            <details className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
+              <summary className="cursor-pointer text-sm font-medium text-zinc-300">Analyse a collector folder already in this case&apos;s Evidence Store</summary>
+              <div className="mt-3 space-y-2">
+                <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="Hostname of the collected machine (optional)"
+                  className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600" />
+                <EvidencePicker caseId={selectedCase.id} mode="folder" onPickFolder={sendStoreFolder} />
+              </div>
+            </details>
 
             <CollectorFolderPicker
               selection={collector}

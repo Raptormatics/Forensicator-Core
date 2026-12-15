@@ -185,6 +185,23 @@ export async function DELETE(req: NextRequest, props: Params) {
     );
   }
 
+  // Evidence Store items carry a chain of custody; they are deleted one by one (each
+  // deletion logged), never swept away with the case.
+  const [evidenceItems, evidenceUploads] = await Promise.all([
+    prisma.evidenceItem.count({ where: { caseId: kase.id } }),
+    prisma.evidenceUpload.count({ where: { caseId: kase.id, status: "uploading" } }),
+  ]);
+  if (evidenceItems || evidenceUploads) {
+    return NextResponse.json(
+      { error: `This case still holds ${evidenceItems} evidence item(s)${evidenceUploads ? ` and ${evidenceUploads} upload(s) in progress` : ""} in its Evidence Store. Delete or cancel them first.`, code: "has_evidence" },
+      { status: 409 },
+    );
+  }
+  // What is left is bookkeeping only: empty folders and finished/cancelled upload records.
+  await prisma.evidenceUpload.deleteMany({ where: { caseId: kase.id } });
+  await prisma.evidenceFolder.updateMany({ where: { caseId: kase.id }, data: { parentId: null } });
+  await prisma.evidenceFolder.deleteMany({ where: { caseId: kase.id } });
+
   await prisma.case.delete({ where: { id: kase.id } });
   await prisma.auditLog.create({
     data: {
