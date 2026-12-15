@@ -389,6 +389,18 @@ pg_client_url() {
   printf '%s' "$DATABASE_URL" | sed -E 's/([?&])schema=[^&]*&?/\1/; s/[?&]$//'
 }
 
+# Top-level entries of $APP_DIR that a backup leaves out and a restore leaves
+# in place. node_modules and .next regenerate; the rest is evidence and
+# analysis data at its default location (an admin can move it out of the app
+# dir, where backups never looked anyway). A backup is code + DB + config:
+# copying uploaded captures, memory images and collections into every
+# pre-update snapshot filled disks, and a rollback must not take them away.
+# Names are matched at the top of $APP_DIR only, never deeper in the tree.
+PRESERVED_ENTRIES=(
+  node_modules .next backups reports-output
+  data pcap-storage ram-storage winartifacts-storage volatility-symbols
+)
+
 # Backs up DB + app dir + config into $BACKUPS_DIR/<id>/, writes
 # backup-manifest.json. Echoes the backup id.
 create_backup() {
@@ -403,8 +415,9 @@ create_backup() {
   pg_dump "$(pg_client_url)" | gzip > "${dir}/db.sql.gz"
 
   set_progress "backup" "Backing up application files"
-  tar -C "$APP_DIR" \
-    --exclude=node_modules --exclude=.next --exclude=reports-output --exclude=backups \
+  local excludes=() entry
+  for entry in "${PRESERVED_ENTRIES[@]}"; do excludes+=("--exclude=./${entry}"); done
+  tar -C "$APP_DIR" --anchored "${excludes[@]}" \
     -czf "${dir}/app-snapshot.tar.gz" .
 
   cp "$ENV_FILE" "${dir}/forensicator.env.bak"
@@ -434,12 +447,13 @@ restore_backup() {
   stop_services
 
   set_progress "restore" "Restoring application files"
-  # Clear tracked app content (not node_modules/.next/reports-output/backups,
-  # which the snapshot deliberately excluded and which either regenerate or
-  # must survive a restore) before re-extracting the snapshot over it.
-  find "$APP_DIR" -mindepth 1 -maxdepth 1 \
-    ! -name node_modules ! -name .next ! -name reports-output ! -name backups \
-    -exec rm -rf {} +
+  # Clear app content except PRESERVED_ENTRIES (left out of the snapshot;
+  # they regenerate or must survive a restore) before re-extracting the
+  # snapshot over it. Snapshots made before 1.4.22 still carry the data
+  # folders; extracting one only rewrites files it holds, it removes none.
+  local keep=() entry
+  for entry in "${PRESERVED_ENTRIES[@]}"; do keep+=(! -name "$entry"); done
+  find "$APP_DIR" -mindepth 1 -maxdepth 1 "${keep[@]}" -exec rm -rf {} +
   tar -C "$APP_DIR" -xzf "${dir}/app-snapshot.tar.gz"
 
   set_progress "restore" "Restoring database"

@@ -12,6 +12,7 @@
  * privileges (CAP_NET_RAW / dumpcap suid) are needed.
  */
 import { spawn } from "child_process";
+import fs from "fs";
 import * as readline from "readline";
 import type { PacketFields } from "./types";
 
@@ -85,11 +86,29 @@ export async function* runTsharkFieldExtraction(
   tsharkPath: string,
   filePath: string
 ): AsyncGenerator<PacketFields> {
-  const args = ["-r", filePath, "-T", "fields"];
+  // tshark reads the capture from a pipe ("-r -") fed by cat, never by path:
+  // Ubuntu's AppArmor profile for /usr/bin/tshark (24.10 and later) denies reads
+  // outside a few system paths, so tshark could not open files in the PCAP
+  // folder. cat runs unconfined as the worker user, so this works whatever folder
+  // is set, with no AppArmor rule to install. A shell pipeline is needed because
+  // Node hands a child a socket, not a pipe, and tshark refuses to read a socket.
+  // Single pass, so the pipe's lack of seeking costs nothing.
+  try {
+    await fs.promises.access(filePath, fs.constants.R_OK);
+  } catch (err) {
+    throw new TsharkError(`Cannot read capture file: ${(err as Error).message}`);
+  }
+
+  const args = ["-r", "-", "-T", "fields"];
   for (const f of FIELD_LIST) args.push("-e", f);
   args.push("-E", "separator=/t", "-E", "quote=n", "-E", "occurrence=f");
 
-  const child = spawn(tsharkPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+  // The file path and tshark command arrive as positional parameters; nothing
+  // is interpolated into the script.
+  const child = spawn("/bin/sh", ["-c", 'f="$1"; shift; cat -- "$f" | exec "$@"', "sh", filePath, tsharkPath, ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = new Promise<number>((resolve) => child.on("close", (code) => resolve(code ?? -1)));
 
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
@@ -113,7 +132,7 @@ export async function* runTsharkFieldExtraction(
     rl.close();
   }
 
-  const exitCode: number = await new Promise((resolve) => child.on("close", resolve));
+  const exitCode = await closed;
   if (exitCode !== 0) {
     throw new TsharkError(
       `tshark exited with code ${exitCode}${stderr ? `: ${stderr.trim().slice(0, 500)}` : ""}`

@@ -3,6 +3,7 @@ import { prisma }      from "@/lib/db/prisma";
 import { requireAuth } from "@/lib/auth/api-guard";
 import { guardDeletion } from "@/lib/cases/case-lock";
 import { actorOr401, guardOrgAccess } from "@/lib/auth/org-access";
+import { removeUploadFile } from "@/lib/shared/analysis-upload-files";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -94,7 +95,8 @@ export async function DELETE(req: NextRequest, props: Params) {
     await requireAuth(req);
     const locked = await guardDeletion({ pcapUploadId: params.id }, "deleting this upload");
     if (locked) return locked;
-    await prisma.pcapUpload.delete({ where: { id: params.id } });
+    const deleted = await prisma.pcapUpload.delete({ where: { id: params.id }, select: { id: true, storagePath: true } });
+    await removeUploadFile(deleted.id, deleted.storagePath);
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
     if (err && typeof err === "object" && "toResponse" in err) return (err as { toResponse(): Response }).toResponse();

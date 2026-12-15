@@ -19,6 +19,7 @@ import { getRedisConnection } from "./redis";
 import { getWinArtifactsStagedCleanupQueue, type WinArtifactsStagedCleanupJobData } from "./queues";
 import { prisma } from "@/lib/db/prisma";
 import { sweepExpiredEvidenceUploads } from "@/lib/evidence/store";
+import { sweepOrphanAnalysisFiles } from "@/lib/shared/analysis-upload-files";
 
 const WIN_ARTIFACTS_STAGED_CLEANUP_QUEUE = "forensicator-winartifacts-staged-cleanup";
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -45,7 +46,10 @@ async function processWinArtifactsStagedCleanup(_job: Job<WinArtifactsStagedClea
   // worker.ts are replaced by the Enterprise overlay.
   const evidence = await sweepExpiredEvidenceUploads().catch((e) => { console.error("[evidence-upload-sweep]", e); return 0; });
   if (evidence) console.log(`[evidence-upload-sweep] Expired ${evidence} abandoned Evidence Store upload(s).`);
-  return { swept: expired.length, evidenceUploads: evidence };
+  // PCAP/RAM files left behind by deletes before 1.4.22 (and any delete whose unlink failed).
+  const orphans = await sweepOrphanAnalysisFiles().catch((e) => { console.error("[analysis-file-sweep]", e); return 0; });
+  if (orphans) console.log(`[analysis-file-sweep] Removed ${orphans} PCAP/RAM file(s) with no upload.`);
+  return { swept: expired.length, evidenceUploads: evidence, orphanAnalysisFiles: orphans };
 }
 
 export function startWinArtifactsStagedCleanupWorker() {
