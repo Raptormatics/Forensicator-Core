@@ -66,7 +66,8 @@ export default function EvidenceStorePage() {
   const [error, setError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [newFolder, setNewFolder] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  // ?item=<id> opens an item's details (links from a final report to its stored exports).
+  const [selected, setSelected] = useState<string | null>(search.get("item"));
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -464,6 +465,7 @@ const ACTION_LABEL: Record<string, string> = {
   collected: "Files collected from the image", bitlocker_unlocked: "Encrypted volume unlocked", bitlocker_locked: "Keys forgotten (locked)",
   bitlocker_unlock_failed: "Unlock attempt failed", analysed: "Analysed (artifacts sent to Host Artifacts and Log Analysis)", previewed_in_image: "Previewed a file inside the image",
   image_verified: "Image data verified against its stored hash", image_hash_mismatch: "Image data does NOT match its stored hash", image_hashed: "Image data hashed",
+  cited_in_final_report: "Cited in a final report",
 };
 
 function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; caseId: string; onClose: () => void; onChanged: () => void }) {

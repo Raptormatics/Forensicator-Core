@@ -22,7 +22,7 @@ export async function POST(req: NextRequest, props: Params) {
   try {
     const rev = await prisma.$transaction(async (tx) => {
       const r = await tx.caseReport.updateMany({
-        where: { id: reportId, latestRevision: body.base, status: { not: "final" } },
+        where: { id: reportId, latestRevision: body.base, status: "draft" },
         data: { latestRevision: { increment: 1 }, workingContent: Prisma.DbNull, workingBase: null, workingById: null, workingAt: null },
       });
       if (r.count === 0) throw new Error("conflict");

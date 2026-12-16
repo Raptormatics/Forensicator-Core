@@ -22,7 +22,7 @@ export function CaseReportsSection({ caseId }: { caseId: string }) {
       ) : (
         <ul className="text-xs space-y-1">
           {rows.slice(0, 5).map((r) => (
-            <li key={r.id}><Link href={`/cases/${caseId}/reports/${r.id}`} className="text-zinc-300 hover:text-white">{r.title}</Link> <span className="text-zinc-500">· {r.status === "final" ? "Final" : `Draft, revision ${r.latestRevision}`} · {new Date(r.updatedAt).toLocaleDateString()}</span></li>
+            <li key={r.id}><Link href={`/cases/${caseId}/reports/${r.id}`} className="text-zinc-300 hover:text-white">{r.title}</Link> <span className="text-zinc-500">· {({ final: "Final", in_review: "In review", finalising: "Being finalised" } as Record<string, string>)[r.status] ?? `Draft, revision ${r.latestRevision}`} · {new Date(r.updatedAt).toLocaleDateString()}</span></li>
           ))}
         </ul>
       )}

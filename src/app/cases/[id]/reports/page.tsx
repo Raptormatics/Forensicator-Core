@@ -86,12 +86,12 @@ export default function CaseReportsPage() {
               <tr key={r.id} className="hover:bg-zinc-900/60">
                 <td className="px-3 py-2"><Link href={`/cases/${caseId}/reports/${r.id}`} className="text-zinc-200 hover:text-white">{r.title}</Link></td>
                 <td className="px-3 py-2 text-zinc-400">{templates.find((t) => t.id === r.template)?.name ?? r.template}</td>
-                <td className="px-3 py-2 text-zinc-400">{r.status === "final" ? "Final" : "Draft"}</td>
+                <td className="px-3 py-2 text-zinc-400">{({ final: "Final", in_review: "In review", finalising: "Being finalised" } as Record<string, string>)[r.status] ?? "Draft"}</td>
                 <td className="px-3 py-2 text-zinc-400">{r.latestRevision}{r.workingAt ? " + unsaved edits" : ""}</td>
                 <td className="px-3 py-2 text-zinc-500">{new Date(r.updatedAt).toLocaleString()}{r.createdBy ? ` · ${r.createdBy}` : ""}</td>
                 <td className="px-3 py-2 text-right">
                   <a href={`/api/reports/studio/${r.id}/export?format=pdf`} className="text-zinc-400 hover:text-zinc-100 mr-3">PDF</a>
-                  {!closed && r.status !== "final" && <button onClick={() => remove(r)} title="Delete" className="text-zinc-500 hover:text-red-400"><Trash2 className="inline h-3.5 w-3.5" /></button>}
+                  {!closed && r.status === "draft" && <button onClick={() => remove(r)} title="Delete" className="text-zinc-500 hover:text-red-400"><Trash2 className="inline h-3.5 w-3.5" /></button>}
                 </td>
               </tr>
             ))}

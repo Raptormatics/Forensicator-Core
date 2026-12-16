@@ -11,10 +11,11 @@ model CaseReport {
   /// Built-in template id it started from (incident | forensic | executive | technical | blank).
   template        String
   language        String    @default("en")
-  /// draft | final (Enterprise adds review states)
+  /// draft | in_review (Enterprise) | finalising (while Finalise runs) | final
   status          String    @default("draft")
   /// Number of the latest saved revision (0 = none yet).
   latestRevision  Int       @default(0) @map("latest_revision")
+  /// The revision of the latest finalisation (kept when a new version is started).
   finalRevision   Int?      @map("final_revision")
   /// Autosaved edits not yet saved as a revision, based on revision workingBase.
   workingContent  Json?     @map("working_content")
@@ -29,6 +30,8 @@ model CaseReport {
 
   revisions CaseReportRevision[]
   exports   CaseReportExport[]
+  finals    CaseReportFinal[]
+  comments  CaseReportComment[]
 
   @@index([caseId])
   @@map("case_reports")
@@ -83,6 +86,9 @@ model CaseReportExport {
   /// { rules: [{ find, replace, kind, caseSensitive, scope }], counts: { ruleId: n } } when masked.
   masked         Json?
   letterheadId   String?    @map("letterhead_id") @db.Uuid
+  /// Set for the exports a finalisation stored in the case's Evidence Store.
+  finalId        String?    @map("final_id") @db.Uuid
+  evidenceItemId String?    @map("evidence_item_id") @db.Uuid
   sha256         String
   sizeBytes      Int        @map("size_bytes")
   createdById    String     @map("created_by_id") @db.Uuid
@@ -90,4 +96,48 @@ model CaseReportExport {
 
   @@index([reportId])
   @@map("case_report_exports")
+}
+
+/// A finalisation: a revision locked as version n of the report, its exports stored in the
+/// Evidence Store. A report finalised again after "New version" gets version n + 1.
+model CaseReportFinal {
+  id            String     @id @default(uuid()) @db.Uuid
+  reportId      String     @map("report_id") @db.Uuid
+  report        CaseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  version       Int
+  revision      Int
+  finalizedById String     @map("finalized_by_id") @db.Uuid
+  finalizedAt   DateTime   @default(now()) @map("finalized_at")
+  /// Enterprise review: who approved it (null when finalised without review).
+  approvedById  String?    @map("approved_by_id") @db.Uuid
+  /// The Evidence Store folder holding its exports.
+  folderId      String?    @map("folder_id") @db.Uuid
+  note          String?
+
+  @@unique([reportId, version])
+  @@map("case_report_finals")
+}
+
+/// A comment on a report, anchored to the text it quotes (with the text around it to tell
+/// repeated words apart): the report's content is never changed by commenting.
+model CaseReportComment {
+  id           String     @id @default(uuid()) @db.Uuid
+  reportId     String     @map("report_id") @db.Uuid
+  report       CaseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  /// A reply's thread (the first comment); null for the first comment of a thread.
+  parentId     String?    @map("parent_id") @db.Uuid
+  quote        String?
+  prefix       String?
+  suffix       String?
+  body         String
+  /// The revision the report was at when the comment was written.
+  revision     Int
+  authorId     String     @map("author_id") @db.Uuid
+  createdAt    DateTime   @default(now()) @map("created_at")
+  editedAt     DateTime?  @map("edited_at")
+  resolvedAt   DateTime?  @map("resolved_at")
+  resolvedById String?    @map("resolved_by_id") @db.Uuid
+
+  @@index([reportId])
+  @@map("case_report_comments")
 }

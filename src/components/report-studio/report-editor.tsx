@@ -11,11 +11,15 @@ import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import Image from "@tiptap/extension-image";
 import {
-  ArrowLeft, Bold, Code, Download, FileText, Heading1, Heading2, Heading3, History, Image as ImageIcon, Italic, Link2, List, ListOrdered,
+  ArrowLeft, BadgeCheck, Bold, Code, Download, FileText, GitBranch, MessageSquare, MessageSquarePlus, Heading1, Heading2, Heading3, History, Image as ImageIcon, Italic, Link2, List, ListOrdered,
   Loader2, Minus, Quote, Redo2, Save, Scissors, Strikethrough, Table2, Underline, Undo2, X,
 } from "lucide-react";
 import { Citation, LiveBlock, PageBreak, type LiveRefresher } from "./extensions";
 import { ExportDialog } from "./export-dialog";
+import { CommentHighlights } from "./comments";
+import { CommentsPanel } from "./comments-panel";
+import { ReviewSlot } from "./review-slot";
+import type { ReviewInfo } from "@/lib/report-studio/review";
 import { LIVE_TITLES, type CitationAttrs, type JNode, type LiveAttrs, type LiveKind } from "@/lib/report-studio/doc";
 import styles from "./report-editor.module.css";
 
@@ -25,7 +29,15 @@ type ReportInfo = {
   scope: Scope | null; workingAt: string | null; workingBy: string | null;
 };
 type Rev = { number: number; comment: string | null; createdBy: string | null; createdAt: string; aiAssisted: boolean };
-type Loaded = { report: ReportInfo; content: JNode | null; fromWorking: boolean; revisions: Rev[]; case: { id: string; caseSeq: number; title: string; closed: boolean }; readOnly: boolean };
+type FinalFile = { format: string; sha256: string; sizeBytes: number; itemId: string | null; name: string | null };
+type Final = { version: number; revision: number; finalizedAt: string; finalizedBy: string | null; approvedBy: string | null; folderId: string | null; note: string | null; files: FinalFile[] };
+type Loaded = {
+  report: ReportInfo; content: JNode | null; fromWorking: boolean; revisions: Rev[]; case: { id: string; caseSeq: number; title: string; closed: boolean };
+  readOnly: boolean; lockedReason: string | null; finals: Final[]; review: ReviewInfo | null;
+  canFinalise: { allowed: true } | { allowed: false; reason: string }; openComments: number;
+};
+
+const STATUS_LABEL: Record<string, string> = { draft: "Draft", in_review: "In review", finalising: "Being finalised", final: "Final" };
 
 function extensions(refresh?: LiveRefresher) {
   return [
@@ -35,6 +47,7 @@ function extensions(refresh?: LiveRefresher) {
     Citation,
     LiveBlock.configure({ refresh }),
     PageBreak,
+    CommentHighlights,
   ];
 }
 
@@ -44,7 +57,10 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
   const [status, setStatus] = useState<string>("");
   const [conflict, setConflict] = useState<string | null>(null);
   const [showScope, setShowScope] = useState(false);
-  const [panel, setPanel] = useState<"insert" | "revisions" | null>("insert");
+  const [panel, setPanel] = useState<"insert" | "revisions" | "comments" | null>("insert");
+  const [openComments, setOpenComments] = useState(0);
+  const [commentDraft, setCommentDraft] = useState(0);
+  const [finalising, setFinalising] = useState(false);
   const [viewing, setViewing] = useState<{ number: number; content: JNode } | null>(null);
   const [exporting, setExporting] = useState(false);
   const base = useRef(0);
@@ -61,6 +77,9 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     if (!res.ok) { setError(body.error ?? "Could not open the report."); return; }
     base.current = body.report.latestRevision;
     setData(body);
+    setOpenComments(body.openComments ?? 0);
+    // A locked report opens on its comments, not on inserting (which it can't).
+    setPanel((p) => (body.readOnly && p === "insert" ? (body.openComments ? "comments" : null) : p));
     setShowScope(!!body.report.scope && body.report.latestRevision === 1);
     return body as Loaded;
   }, [reportId]);
@@ -120,20 +139,37 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
-  async function saveRevision() {
-    if (!editor) return;
-    const comment = prompt("Describe this revision (optional):", "") ?? null;
-    if (comment === null) return;
+  async function saveRevision(fixedComment?: string): Promise<boolean> {
+    if (!editor) return false;
+    const comment = fixedComment ?? prompt("Describe this revision (optional):", "") ?? null;
+    if (comment === null) return false;
     const res = await fetch(`/api/reports/studio/${reportId}/revisions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: editor.getJSON(), comment, base: base.current }) });
     const body = await res.json().catch(() => ({}));
-    if (res.status === 409) { setConflict("Someone saved a newer revision first. Copy your changes, then reload."); return; }
-    if (!res.ok) { setStatus(body.error ?? "Could not save."); return; }
+    if (res.status === 409) { setConflict("Someone saved a newer revision first. Copy your changes, then reload."); return false; }
+    if (!res.ok) { setStatus(body.error ?? "Could not save."); return false; }
     dirty.current = false;
     base.current = body.revision.number;
     loadedFor.current = `${reportId}:${base.current}`;
     setStatus(`Saved revision ${body.revision.number}`);
     const fresh = await load();
     if (fresh) loadedFor.current = `${fresh.report.id}:${base.current}`;
+    return true;
+  }
+
+  /** Before a review or finalisation: unsaved edits become a revision (those act on revisions). */
+  async function saveFirst(comment: string): Promise<boolean> {
+    if (!data) return false;
+    if (dirty.current) await autosave();
+    const fresh = await load();
+    if (fresh?.fromWorking) return saveRevision(comment);
+    return true;
+  }
+
+  async function newVersion() {
+    if (!confirm("Start a new version? The report becomes a draft again; the final versions and their files in the Evidence Store stay as they are.")) return;
+    const res = await fetch(`/api/reports/studio/${reportId}/new-version`, { method: "POST" });
+    if (!res.ok) { alert((await res.json().catch(() => ({}))).error ?? "Could not start a new version."); return; }
+    loadedFor.current = null; await load();
   }
 
   async function saveBeforeExport() {
@@ -163,18 +199,30 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
           <h1 className="text-lg font-semibold text-zinc-100 mt-1 flex items-center gap-2"><FileText className="h-5 w-5 text-zinc-500" />
             <button disabled={ro} onClick={async () => { const t = prompt("Report title", data.report.title); if (t && t !== data.report.title) { await fetch(`/api/reports/studio/${reportId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: t }) }); load(); } }} className="text-left hover:text-white">{data.report.title}</button>
           </h1>
-          <p className="text-xs text-zinc-500">{data.report.templateName} · {data.report.status === "final" ? "Final" : "Draft"} · {status}</p>
+          <p className="text-xs text-zinc-500">{data.report.templateName} · <span className={data.report.status === "final" ? "text-teal-300" : data.report.status === "in_review" ? "text-amber-300" : ""}>{STATUS_LABEL[data.report.status] ?? data.report.status}{data.report.status === "final" && data.finals[0] ? `, version ${data.finals[0].version}` : ""}</span> · {status}</p>
         </div>
         <div className="flex items-center gap-2">
+          <button onClick={() => setPanel(panel === "comments" ? null : "comments")} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:border-zinc-600 ${openComments ? "border-amber-800 text-amber-200" : "border-zinc-800 text-zinc-300"}`}><MessageSquare className="h-3.5 w-3.5" /> Comments{openComments ? ` (${openComments})` : ""}</button>
           <button onClick={() => setPanel(panel === "revisions" ? null : "revisions")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><History className="h-3.5 w-3.5" /> Revisions ({data.revisions.length})</button>
           {!ro && <button onClick={() => setPanel(panel === "insert" ? null : "insert")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Link2 className="h-3.5 w-3.5" /> Insert from the case</button>}
           <button onClick={() => setExporting(true)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Download className="h-3.5 w-3.5" /> Export</button>
-          {!ro && <button onClick={saveRevision} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500"><Save className="h-3.5 w-3.5" /> Save revision</button>}
+          {!ro && <button onClick={() => saveRevision()} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500"><Save className="h-3.5 w-3.5" /> Save revision</button>}
+          <ReviewSlot place="actions" reportId={reportId} status={data.report.status} latestRevision={data.report.latestRevision} review={data.review} caseClosed={data.case.closed} saveFirst={() => saveFirst("Before review")} onChanged={() => { loadedFor.current = null; load(); }} />
+          {!conflict && !data.case.closed && data.report.status === "draft" && (
+            <button onClick={() => setFinalising(true)} disabled={!data.canFinalise.allowed} title={data.canFinalise.allowed ? "Lock this report as final and store it in the Evidence Store" : data.canFinalise.reason}
+              className="flex items-center gap-1.5 rounded-md border border-teal-700 px-2.5 py-1.5 text-xs text-teal-200 hover:bg-teal-950/40 disabled:opacity-40"><BadgeCheck className="h-3.5 w-3.5" /> Finalise</button>
+          )}
+          {!data.case.closed && data.report.status === "final" && (
+            <button onClick={newVersion} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><GitBranch className="h-3.5 w-3.5" /> New version</button>
+          )}
         </div>
       </div>
 
       {conflict && <div className="rounded-md border border-amber-700 bg-amber-950/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-3">{conflict}<button onClick={() => { setConflict(null); dirty.current = false; loadedFor.current = null; load(); }} className="ml-auto rounded border border-amber-700 px-2 py-0.5">Reload</button></div>}
       {data.case.closed && <div className="rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">This case is closed: the report can be read and exported, not changed.</div>}
+      <ReviewSlot place="banner" reportId={reportId} status={data.report.status} latestRevision={data.report.latestRevision} review={data.review} caseClosed={data.case.closed} saveFirst={() => saveFirst("Before review")} onChanged={() => { loadedFor.current = null; load(); }} />
+      {data.report.status === "final" && data.finals[0] && <FinalBanner caseId={caseId} f={data.finals[0]} />}
+      {data.lockedReason && data.report.status !== "final" && data.report.status !== "in_review" && <div className="rounded-md border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">{data.lockedReason}</div>}
 
       {showScope && data.report.scope && (
         <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3 text-xs space-y-2">
@@ -189,14 +237,31 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
 
       <div className={`grid gap-4 ${panel ? "lg:grid-cols-[1fr_340px]" : ""}`}>
         <div className="min-w-0 space-y-2">
-          {!ro && editor && <Toolbar editor={editor} />}
+          {!ro && editor && <Toolbar editor={editor} onComment={() => { setPanel("comments"); setCommentDraft((n) => n + 1); }} />}
+          {ro && editor && !data.case.closed && data.report.status !== "final" && (
+            <p className="text-xs text-zinc-500">Select text in the report to comment on it, then click <button onMouseDown={(e) => e.preventDefault()} onClick={() => { setPanel("comments"); setCommentDraft((n) => n + 1); }} className="text-amber-300 hover:text-amber-200">Comment</button>.</p>
+          )}
           <div className={styles.paper}><EditorContent editor={editor} /></div>
         </div>
         {panel === "insert" && !ro && editor && <InsertPanel reportId={reportId} editor={editor} onClose={() => setPanel(null)} />}
+        {panel === "comments" && editor && (
+          <CommentsPanel reportId={reportId} editor={editor} canComment={!data.case.closed && data.report.status !== "final"} onClose={() => setPanel(null)} onCount={setOpenComments} startDraft={commentDraft} />
+        )}
         {panel === "revisions" && (
           <aside className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3 text-xs space-y-2 self-start">
             <div className="flex items-center justify-between"><p className="text-zinc-200 font-medium">Revisions</p><button onClick={() => setPanel(null)} className="text-zinc-500"><X className="h-3.5 w-3.5" /></button></div>
             <p className="text-zinc-500">Each saved revision is kept and can&apos;t be changed. Edits since the last one are autosaved, not a revision.</p>
+            {data.finals.length > 0 && (
+              <div className="space-y-1 rounded border border-teal-900/60 bg-teal-950/20 p-2">
+                <p className="text-teal-200 font-medium">Final versions</p>
+                {data.finals.map((f) => (
+                  <div key={f.version} className="text-zinc-400">
+                    <span className="text-zinc-200">Version {f.version}</span> · revision {f.revision} · {new Date(f.finalizedAt).toLocaleDateString()} · {f.finalizedBy ?? ""}{f.approvedBy ? `, approved by ${f.approvedBy}` : ""}
+                    {f.folderId && <Link href={`/cases/${caseId}/evidence?folder=${f.folderId}`} className="block text-teal-300 hover:text-teal-200">Files in the Evidence Store</Link>}
+                  </div>
+                ))}
+              </div>
+            )}
             <ul className="divide-y divide-zinc-800">
               {data.revisions.map((r) => (
                 <li key={r.number} className="py-1.5">
@@ -211,13 +276,14 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
           </aside>
         )}
       </div>
+      {finalising && <FinaliseDialog reportId={reportId} data={data} hasEdits={dirty.current || data.fromWorking} saveFirst={() => saveFirst("Final")} onClose={() => setFinalising(false)} onDone={() => { setFinalising(false); loadedFor.current = null; load(); }} />}
       {exporting && <ExportDialog reportId={reportId} caseId={caseId} revisions={data.revisions.map((r) => r.number)} beforeExport={saveBeforeExport} onClose={() => setExporting(false)} />}
       {viewing && <RevisionViewer viewing={viewing} canRestore={!ro && viewing.number !== data.report.latestRevision} onRestore={restore} onClose={() => setViewing(null)} />}
     </div>
   );
 }
 
-function Toolbar({ editor }: { editor: Editor }) {
+function Toolbar({ editor, onComment }: { editor: Editor; onComment: () => void }) {
   const b = (title: string, icon: React.ReactNode, run: () => void, active = false) => (
     <button type="button" title={title} onMouseDown={(e) => e.preventDefault()} onClick={run}
       className={`rounded p-1.5 ${active ? "bg-zinc-700 text-white" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}>{icon}</button>
@@ -261,6 +327,8 @@ function Toolbar({ editor }: { editor: Editor }) {
       {b("Page break", <Scissors className="h-4 w-4" />, () => c().insertContent({ type: "pageBreak" }).run())}
       {b("Image", <ImageIcon className="h-4 w-4" />, addImage)}
       {b("Table", <Table2 className="h-4 w-4" />, () => c().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run())}
+      <span className="mx-1 h-5 w-px bg-zinc-800" />
+      {b("Comment on the selected text", <MessageSquarePlus className="h-4 w-4" />, onComment)}
       {inTable && (
         <span className="flex items-center gap-1 ml-1 text-[11px] text-zinc-400">
           <button onClick={() => c().addRowAfter().run()} className="rounded px-1.5 py-0.5 hover:bg-zinc-800">+ row</button>
@@ -352,6 +420,60 @@ function RevisionViewer({ viewing, canRestore, onRestore, onClose }: { viewing: 
           </span>
         </div>
         <div className={styles.paper}><EditorContent editor={ed} /></div>
+      </div>
+    </div>
+  );
+}
+
+function FinalBanner({ caseId, f }: { caseId: string; f: Final }) {
+  return (
+    <div className="rounded-md border border-teal-900/70 bg-teal-950/20 px-3 py-2 text-xs text-zinc-300 space-y-1">
+      <p className="flex items-center gap-1.5 text-teal-200"><BadgeCheck className="h-3.5 w-3.5" /> Final, version {f.version} (revision {f.revision}): finalised {new Date(f.finalizedAt).toLocaleString()} by {f.finalizedBy ?? "?"}{f.approvedBy ? `, approved by ${f.approvedBy}` : ""}. It can be read and exported, not changed: start a new version to change it.</p>
+      <p className="text-zinc-400">Stored in the Evidence Store:{" "}
+        {f.files.map((x, i) => (
+          <span key={x.sha256}>{i ? ", " : ""}{x.itemId ? <Link href={`/cases/${caseId}/evidence?folder=${f.folderId ?? ""}&item=${x.itemId}`} className="text-teal-300 hover:text-teal-200">{x.name ?? x.format}</Link> : x.format}<span className="font-mono text-zinc-500" title={x.sha256}> (SHA-256 {x.sha256.slice(0, 12)}…)</span></span>
+        ))}
+      </p>
+    </div>
+  );
+}
+
+function FinaliseDialog({ reportId, data, hasEdits, saveFirst, onClose, onDone }: {
+  reportId: string; data: Loaded; hasEdits: boolean; saveFirst: () => Promise<boolean>; onClose: () => void; onDone: () => void;
+}) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const version = (data.finals[0]?.version ?? 0) + 1;
+  const revision = data.report.latestRevision + (hasEdits ? 1 : 0);
+  async function go() {
+    setBusy(true); setError(null);
+    if (!(await saveFirst())) { setBusy(false); setError("Could not save your edits as a revision."); return; }
+    const res = await fetch(`/api/reports/studio/${reportId}/finalise`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: note.trim() || undefined }) });
+    const b = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) { setError(b.error ?? "Finalising failed."); return; }
+    onDone();
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4" role="dialog" aria-label="Finalise the report">
+      <div className="mt-16 w-full max-w-lg rounded-lg border border-zinc-800 bg-zinc-950 p-4 space-y-3 text-xs text-zinc-300">
+        <div className="flex items-center justify-between"><p className="text-sm font-semibold text-zinc-100">Finalise the report</p><button onClick={onClose} title="Close" className="text-zinc-500"><X className="h-4 w-4" /></button></div>
+        <ul className="list-disc pl-5 space-y-1">
+          {hasEdits && <li className="text-amber-200">Your edits since revision {data.report.latestRevision} are saved as revision {revision} first.</li>}
+          <li>Revision {revision} becomes <strong className="text-zinc-100">version {version}</strong>, final: it can be read and exported, not changed. To change it later, start a new version.</li>
+          <li>Its PDF and Word files are generated without the DRAFT marking, with your organization&apos;s default letterhead if it has one, and stored in the case&apos;s Evidence Store under <span className="font-mono">Reports/{data.report.title}/Version {version}</span>, hashed, with a chain of custody.</li>
+          <li>Tables of case data keep the rows they show now: they are not refreshed.</li>
+          <li>Each evidence item the report cites gets a &ldquo;cited in a final report&rdquo; entry in its chain of custody.</li>
+        </ul>
+        {data.openComments > 0 && <p className="text-amber-300">{data.openComments} comment{data.openComments === 1 ? " is" : "s are"} still open.</p>}
+        <label className="block space-y-1"><span className="text-zinc-400">Note (optional, kept with the final version)</span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Sent to the client 2026-12-20" className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200" /></label>
+        {error && <p className="text-red-400">{error}</p>}
+        <div className="flex gap-2">
+          <button onClick={go} disabled={busy} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-white hover:bg-teal-500 disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BadgeCheck className="h-3.5 w-3.5" />} Finalise version {version}</button>
+          <button onClick={onClose} className="rounded-md border border-zinc-800 px-3 py-1.5 text-zinc-400">Cancel</button>
+        </div>
       </div>
     </div>
   );

@@ -24,7 +24,7 @@ export async function PUT(req: NextRequest, props: Params) {
   }
   const now = new Date();
   const r = await prisma.caseReport.updateMany({
-    where: { id: reportId, latestRevision: body.base },
+    where: { id: reportId, latestRevision: body.base, status: "draft" },
     data: { workingContent: body.content as Prisma.InputJsonValue, workingBase: body.base, workingById: l.who.actor.id, workingAt: now },
   });
   if (r.count === 0) return NextResponse.json({ error: "A newer revision was saved by someone else.", code: "conflict" }, { status: 409 });

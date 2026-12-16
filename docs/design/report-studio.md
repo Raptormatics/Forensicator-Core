@@ -1,6 +1,6 @@
 # Report Studio
 
-Status: decided (2026-12-16); R1 and R2 built, R3 next. Follows the Evidence Store
+Status: decided (2026-12-16); R1–R3 built, R4 next. Follows the Evidence Store
 (`evidence-store-and-disk-images.md`), whose items reports will cite.
 
 ## 1. Why
@@ -179,4 +179,11 @@ Plain id columns, as the Evidence Store, so `shared-models.prisma` (overlay) is 
   matched: the preview, with every replacement highlighted, is the check.
 - **Evidence register:** files extracted from an image are one summary row per image by default
   (`includeDerived` lists them all).
+- **Comments** are anchored by quote (the text, with up to 40 characters around it, within one
+  text block) instead of a mark in the document: commenting never changes the report, so a
+  report locked in review can be commented on, and a comment whose text was edited away says so.
+- **Finalise** claims the report in the database (status `finalising`, only from the expected
+  status and revision) so it runs once; exports are rendered before anything is stored, and the
+  status is restored if anything fails. Final exports are stored with `finalizeStoredItem` like
+  any upload. Approval (Enterprise) finalises in the same call, as the approver.
 

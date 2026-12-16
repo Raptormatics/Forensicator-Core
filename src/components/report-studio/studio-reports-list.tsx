@@ -26,7 +26,7 @@ export function StudioReportsList() {
                 <td className="px-3 py-2"><Link href={`/cases/${r.caseId}/reports/${r.id}`} className="text-zinc-200 hover:text-white">{r.title}</Link></td>
                 <td className="px-3 py-2"><CaseBadge kase={r.case} showTitle /></td>
                 <td className="px-3 py-2 text-zinc-400">{r.templateName}</td>
-                <td className="px-3 py-2 text-zinc-400">{r.status === "final" ? "Final" : `Draft, revision ${r.latestRevision}`}</td>
+                <td className="px-3 py-2 text-zinc-400">{({ final: "Final", in_review: "In review", finalising: "Being finalised" } as Record<string, string>)[r.status] ?? `Draft, revision ${r.latestRevision}`}</td>
                 <td className="px-3 py-2 text-zinc-500">{new Date(r.updatedAt).toLocaleString()}{r.createdBy ? ` · ${r.createdBy}` : ""}</td>
                 <td className="px-3 py-2 text-right"><a href={`/api/reports/studio/${r.id}/export?format=pdf`} className="text-zinc-400 hover:text-zinc-100">PDF</a></td>
               </tr>

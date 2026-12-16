@@ -38,3 +38,7 @@
 .paper :global(.rs-live-body table) { font-size: 0.78em; }
 .paper :global(.rs-live-empty) { color: #6b7280; font-style: italic; font-size: 0.85em; }
 .paper :global(.rs-page-break) { border-top: 2px dashed #cbd5e1; color: #94a3b8; font-size: 0.7em; text-align: center; margin: 1em 0; user-select: none; }
+
+/* Comment highlights (decorations from comments.ts). */
+.paper :global(.rs-comment) { background: rgba(253, 230, 138, 0.55); border-bottom: 2px solid #f59e0b; cursor: pointer; }
+.paper :global(.rs-comment-active) { background: rgba(251, 191, 36, 0.75); }
