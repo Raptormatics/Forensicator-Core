@@ -60,7 +60,7 @@ export async function GET(req: NextRequest, props: Params) {
     matching: matching ?? totals._count,
     offset, pageSize: PAGE,
     items: items.map((i) => {
-      const from = (i.derivedFrom ?? {}) as From; // single files collected before 1.4.26 have "//Windows/…"
+      const from = (i.derivedFrom ?? {}) as From; // single files collected before 1.4.27 have "//Windows/…"
       return {
         id: i.id, name: i.name, sizeBytes: i.sizeBytes, sha256: i.sha256, hashStatus: i.hashStatus, createdAt: i.createdAt,
         folderId: i.folderId, folderPath: pathOf(i.folderId),
