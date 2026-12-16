@@ -7,6 +7,7 @@
 import type { CitationAttrs, JNode, LiveAttrs, Mark } from "./doc";
 import { citeKey, citeNumbers, revisionLabel, type ExportModel } from "./export-model";
 import { MARK_CLOSE, MARK_OPEN, stripMarks } from "./mask";
+import { phrases, type Phrases } from "./i18n";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
   .replaceAll(MARK_OPEN, '<mark class="masked">').replaceAll(MARK_CLOSE, "</mark>");
@@ -14,7 +15,7 @@ const attr = (s: string) => stripMarks(s).replace(/&/g, "&amp;").replace(/</g, "
 const safeHref = (h: unknown) => (typeof h === "string" && /^(https?:|mailto:)/i.test(stripMarks(h)) ? stripMarks(h) : null);
 const safeImg = (s: unknown) => (typeof s === "string" && /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : null);
 
-type Ctx = { cite: Map<string, number>; headingNo: number; headings: { id: string; level: number; text: string }[] };
+type Ctx = { cite: Map<string, number>; headingNo: number; headings: { id: string; level: number; text: string }[]; P: Phrases };
 
 function inline(nodes: JNode[] | undefined, ctx: Ctx): string {
   return (nodes ?? []).map((n) => {
@@ -40,12 +41,12 @@ function inline(nodes: JNode[] | undefined, ctx: Ctx): string {
   }).join("");
 }
 
-function liveTable(a: LiveAttrs): string {
-  const note = a.total > a.rows.length ? `Showing ${a.rows.length} of ${a.total}. ` : "";
+function liveTable(a: LiveAttrs, P: Phrases): string {
+  const note = a.total > a.rows.length ? P.out.showing(a.rows.length, a.total) : "";
   const table = a.rows.length
     ? `<table class="data"><thead><tr>${a.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${a.rows.map((r) => `<tr>${a.columns.map((_, i) => `<td>${esc(r.cells[i] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`
-    : `<p class="muted"><em>None.</em></p>`;
-  return `<div class="live"><p class="live-title">${esc(a.title)}</p>${table}<p class="note">${esc(note)}Data as of ${esc(a.refreshedAt.replace("T", " ").slice(0, 16))} UTC.</p></div>`;
+    : `<p class="muted"><em>${esc(P.out.none)}</em></p>`;
+  return `<div class="live"><p class="live-title">${esc(a.title)}</p>${table}<p class="note">${esc(note)}${esc(P.out.dataAsOf(a.refreshedAt.replace("T", " ").slice(0, 16)))}</p></div>`;
 }
 
 function block(n: JNode, ctx: Ctx): string {
@@ -76,7 +77,7 @@ function block(n: JNode, ctx: Ctx): string {
         const span = `${Number(c.attrs?.colspan ?? 1) > 1 ? ` colspan="${Number(c.attrs?.colspan)}"` : ""}${Number(c.attrs?.rowspan ?? 1) > 1 ? ` rowspan="${Number(c.attrs?.rowspan)}"` : ""}`;
         return `<${tag}${span}>${(c.content ?? []).map((x) => block(x, ctx)).join("")}</${tag}>`;
       }).join("")}</tr>`).join("")}</tbody></table>`;
-    case "liveBlock": return liveTable(n.attrs as unknown as LiveAttrs);
+    case "liveBlock": return liveTable(n.attrs as unknown as LiveAttrs, ctx.P);
     default: return kids();
   }
 }
@@ -122,31 +123,32 @@ mark.masked{background:#fde68a;color:#111827;padding:0 2px;border-radius:2px}
 `;
 
 export function reportHtml(m: ExportModel): string {
-  const ctx: Ctx = { cite: citeNumbers(m), headingNo: 0, headings: [] };
+  const P = phrases(m.lang);
+  const ctx: Ctx = { cite: citeNumbers(m), headingNo: 0, headings: [], P };
   const body = (m.doc.content ?? []).map((n) => block(n, ctx)).join("\n");
   const toc = ctx.headings.filter((h) => h.level <= 3);
   const logo = m.brand?.logo ? `<img class="logo" alt="" src="data:image/${m.brand.logo.type === "jpg" ? "jpeg" : "png"};base64,${m.brand.logo.data.toString("base64")}">` : "";
   const cited = m.cited.length
-    ? `<section class="cited"><h2 id="evidence-cited">Evidence cited</h2>${m.cited.map((c, i) => {
+    ? `<section class="cited"><h2 id="evidence-cited">${esc(P.out.evidenceCited)}</h2>${m.cited.map((c, i) => {
         const extra = m.citedDetail.get(citeKey(c));
         const lines = extra?.lines ?? (c.detail ? [c.detail] : []);
-        return `<div class="item" id="cite-${i + 1}"><div><span class="num">[${i + 1}]</span> <strong>${esc(extra?.title ?? c.label)}</strong> <span class="kind">(${esc(c.kind)})</span></div>${lines.map((l) => `<div class="line">${esc(l)}</div>`).join("")}</div>`;
+        return `<div class="item" id="cite-${i + 1}"><div><span class="num">[${i + 1}]</span> <strong>${esc(extra?.title ?? c.label)}</strong> <span class="kind">(${esc(P.citationKind[c.kind] ?? c.kind)})</span></div>${lines.map((l) => `<div class="line">${esc(l)}</div>`).join("")}</div>`;
       }).join("")}</section>`
     : "";
   const draft = m.status !== "final";
   return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${m.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Forensicator Report Studio">
 <title>${attr(m.title)}</title><style>${CSS}</style></head>
 <body><div class="page">
 <header class="cover">${logo}<p class="case">${esc(m.caseLabel)}</p><h1>${esc(m.title)}</h1>
-<p class="by">Prepared by ${esc(m.author)} · ${esc(m.date)} · ${esc(revisionLabel(m))}</p>${draft ? `<p class="draft">DRAFT — not for distribution</p>` : ""}</header>
-${toc.length ? `<nav class="toc"><p>Contents</p><ol>${toc.map((h) => `<li class="l${h.level}"><a href="#${h.id}">${esc(h.text)}</a></li>`).join("")}${cited ? `<li class="l1"><a href="#evidence-cited">Evidence cited</a></li>` : ""}</ol></nav>` : ""}
+<p class="by">${esc(P.out.preparedBy(m.author))} · ${esc(m.date)} · ${esc(revisionLabel(m))}</p>${draft ? `<p class="draft">${esc(P.out.draftBanner)}</p>` : ""}</header>
+${toc.length ? `<nav class="toc"><p>${esc(P.out.contents)}</p><ol>${toc.map((h) => `<li class="l${h.level}"><a href="#${h.id}">${esc(h.text)}</a></li>`).join("")}${cited ? `<li class="l1"><a href="#evidence-cited">${esc(P.out.evidenceCited)}</a></li>` : ""}</ol></nav>` : ""}
 <main>
 ${body}
 </main>
 ${cited}
-<footer>${m.brand?.footer ? `${esc(m.brand.footer)} · ` : ""}${esc(m.caseLabel)} · ${esc(revisionLabel(m))} · Confidential</footer>
+<footer>${m.brand?.footer ? `${esc(m.brand.footer)} · ` : ""}${esc(m.caseLabel)} · ${esc(revisionLabel(m))} · ${esc(P.out.confidential)}</footer>
 </div></body></html>
 `;
 }

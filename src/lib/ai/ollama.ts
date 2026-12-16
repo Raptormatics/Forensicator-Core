@@ -25,7 +25,7 @@ export class OllamaError extends Error {
 export async function ollamaGenerate(
   config: OllamaConfig,
   prompt: string,
-  opts: { timeoutMs?: number; format?: "json" } = {}
+  opts: { timeoutMs?: number; format?: "json"; contextTokens?: number; think?: boolean } = {}
 ): Promise<string> {
   const url = `${config.host.replace(/\/+$/, "")}/api/generate`;
   const controller = new AbortController();
@@ -41,6 +41,11 @@ export async function ollamaGenerate(
         prompt,
         stream: false,
         ...(opts.format ? { format: opts.format } : {}),
+        // Ollama's default context is small; a long prompt (a report section's facts) needs more.
+        ...(opts.contextTokens ? { options: { num_ctx: opts.contextTokens } } : {}),
+        // Thinking models (gemma4, qwen3…) think first by default: slow, and a long prompt can use up
+        // the output on thinking and leave the answer empty. Only false is sent (any model accepts it).
+        ...(opts.think === false ? { think: false } : {}),
       }),
       signal: controller.signal,
     });

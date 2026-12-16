@@ -9,6 +9,7 @@ import { prisma } from "@/lib/db/prisma";
 import { citationsOf, type CitationAttrs, type JNode } from "./doc";
 import { currentContent } from "./access";
 import type { MaskRule } from "./mask";
+import { langOf, phrases, type Lang } from "./i18n";
 
 export type CitedDetail = { title: string; lines: string[] };
 export type Brand = { name: string; logo: { data: Buffer; type: "png" | "jpg" } | null; footer: string | null };
@@ -28,11 +29,13 @@ export type ExportModel = {
   /** Appendix detail per citation key ("evidence:<id>"): hashes, custody, where it is held. */
   citedDetail: Map<string, CitedDetail>;
   brand: Brand | null;
+  /** The report's language: the wording exports add (contents, cover, appendix). */
+  lang: Lang;
 };
 
 /** Revision wording for headers and footers: "Draft, revision 2 + edits". */
 export function revisionLabel(m: ExportModel) {
-  return `${m.status === "final" ? "Final" : "Draft"}, revision ${m.revision}${m.fromWorking ? " + unsaved edits" : ""}`;
+  return phrases(m.lang).out.revision(m.status === "final", m.revision, m.fromWorking);
 }
 
 export const citeKey = (c: { kind: string; id: string }) => `${c.kind}:${c.id}`;
@@ -41,7 +44,7 @@ export const citeNumbers = (m: ExportModel) => new Map(m.cited.map((c, i) => [ci
 
 const fmtBytes = (n: bigint) => { let v = Number(n); const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return `${v.toFixed(i ? 1 : 0)} ${u[i]}`; };
 
-type ReportRow = { id: string; title: string; status: string; latestRevision: number; workingContent: unknown; workingBase: number | null; createdById: string };
+type ReportRow = { id: string; title: string; status: string; language?: string; latestRevision: number; workingContent: unknown; workingBase: number | null; createdById: string };
 type CaseRow = { caseSeq: number };
 
 /** want: a revision number, or null/"working" for what the editor has open. */
@@ -58,6 +61,9 @@ export async function loadExportModel(report: ReportRow, kase: CaseRow, want: st
   if (!content) return { error: "The report has no content yet.", status: 409 };
   const doc = content as JNode;
   const cited = citationsOf(doc);
+  const lang = langOf(report.language);
+  const O = phrases(lang).out;
+  const K = phrases(lang).evidenceKind;
 
   const evidenceIds = cited.filter((c) => c.kind === "evidence").map((c) => c.id);
   const items = evidenceIds.length ? await prisma.evidenceItem.findMany({ where: { id: { in: evidenceIds } }, include: { location: { select: { name: true } } } }) : [];
@@ -68,10 +74,10 @@ export async function loadExportModel(report: ReportRow, kase: CaseRow, want: st
     citedDetail.set(`evidence:${it.id}`, {
       title: it.name,
       lines: [
-        `${it.kind.replace(/_/g, " ")}, ${fmtBytes(it.sizeBytes)}${it.storage === "linked" ? `, linked from ${it.location?.name ?? "an evidence location"}: ${it.locationPath}` : ", held in the Evidence Store"}`,
-        `SHA-256 ${it.sha256 ?? "(not yet hashed)"}`, `SHA-1 ${it.sha1 ?? "—"}   MD5 ${it.md5 ?? "—"}`,
-        ...(it.expectedHash ? [`Expected hash ${it.expectedHash}: ${it.hashStatus === "verified" ? "matches" : "DOES NOT match"}`] : []),
-        `Chain of custody: ${c?._count ?? 0} recorded event(s) since ${c?._min.at ? c._min.at.toISOString().slice(0, 10) : "—"}`,
+        `${K[it.kind] ?? it.kind.replace(/_/g, " ")}, ${fmtBytes(it.sizeBytes)}, ${it.storage === "linked" ? O.linkedFromLoc(it.location?.name ?? "?", it.locationPath ?? "") : O.heldInStore}`,
+        `SHA-256 ${it.sha256 ?? O.notHashed}`, `SHA-1 ${it.sha1 ?? "—"}   MD5 ${it.md5 ?? "—"}`,
+        ...(it.expectedHash ? [O.expectedHash(it.expectedHash, it.hashStatus === "verified")] : []),
+        O.custodyEvents(c?._count ?? 0, c?._min.at ? c._min.at.toISOString().slice(0, 10) : "—"),
       ],
     });
   }
@@ -79,7 +85,7 @@ export async function loadExportModel(report: ReportRow, kase: CaseRow, want: st
   return {
     doc, title: report.title, caseLabel: `CASE-${String(kase.caseSeq).padStart(4, "0")}`,
     author: author?.name || author?.email || "", status: report.status, revision, fromWorking,
-    date: new Date().toISOString().slice(0, 10), cited, citedDetail, brand: null,
+    date: new Date().toISOString().slice(0, 10), cited, citedDetail, brand: null, lang,
   };
 }
 

@@ -18,7 +18,7 @@ import { exportFileName, loadExportModel, type ExportFormat } from "./export-mod
 import { render } from "./export-run";
 import { loadLetterhead } from "./letterhead";
 
-type ReportRow = { id: string; caseId: string; organizationId: string | null; title: string; status: string; latestRevision: number; workingContent: unknown; workingBase: number | null; createdById: string };
+type ReportRow = { id: string; caseId: string; organizationId: string | null; title: string; status: string; language?: string; latestRevision: number; workingContent: unknown; workingBase: number | null; createdById: string };
 type CaseRow = { id: string; caseSeq: number; organizationId: string | null };
 
 export type FinaliseResult =

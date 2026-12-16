@@ -1,6 +1,6 @@
 # Report Studio
 
-Status: decided (2026-12-16); R1–R3 built, R4 next. Follows the Evidence Store
+Status: decided (2026-12-16); R1–R4 built. Follows the Evidence Store
 (`evidence-store-and-disk-images.md`), whose items reports will cite.
 
 ## 1. Why
@@ -186,4 +186,15 @@ Plain id columns, as the Evidence Store, so `shared-models.prisma` (overlay) is 
   status and revision) so it runs once; exports are rendered before anything is stored, and the
   status is restored if anything fails. Final exports are stored with `finalizeStoredItem` like
   any upload. Approval (Enterprise) finalises in the same call, as the approver.
+- **Comments are Enterprise** (decided 2026-12-16, after R3): Core has a comments slot; the
+  model, routes and panel are in the overlay.
+- **Languages:** one typed `Phrases` object per language (`i18n.ts`): templates, table titles and
+  columns, severity names, custody actions and what exports add. Case data is never translated.
+- **AI drafting** gives the model grouped findings, deduplicated timeline events and the evidence
+  with short ids ([F3], [T2], [E1]) that become citations; made-up ids are dropped. Ollama calls
+  for drafts set a context size from the prompt length and `think: false` (thinking models were
+  slow and could return an empty answer). Revisions saved after an insert are AI-assisted; each
+  request is audited with provider and model.
+- **Final reports' stored files** are left out of evidence registers and AI facts: they are the
+  case's output, not evidence.
 

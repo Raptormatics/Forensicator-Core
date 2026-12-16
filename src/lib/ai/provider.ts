@@ -43,14 +43,14 @@ const ANTHROPIC_BASE = "https://api.anthropic.com";
 export async function generateAiCompletion(
   config: AiProviderConfig,
   prompt: string,
-  opts: { timeoutMs?: number } = {}
+  opts: { timeoutMs?: number; contextTokens?: number; think?: boolean } = {}
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
 
   switch (config.provider) {
     case "ollama": {
       try {
-        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs });
+        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think });
       } catch (err) {
         if (err instanceof OllamaError) throw new AiProviderError(err.message, err);
         throw err;

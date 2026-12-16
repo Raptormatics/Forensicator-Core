@@ -11,13 +11,14 @@ import StarterKit from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import Image from "@tiptap/extension-image";
 import {
-  ArrowLeft, BadgeCheck, Bold, Code, Download, FileText, GitBranch, MessageSquare, MessageSquarePlus, Heading1, Heading2, Heading3, History, Image as ImageIcon, Italic, Link2, List, ListOrdered,
+  ArrowLeft, BadgeCheck, Sparkles, Bold, Code, Download, FileText, GitBranch, MessageSquare, MessageSquarePlus, Heading1, Heading2, Heading3, History, Image as ImageIcon, Italic, Link2, List, ListOrdered,
   Loader2, Minus, Quote, Redo2, Save, Scissors, Strikethrough, Table2, Underline, Undo2, X,
 } from "lucide-react";
 import { Citation, LiveBlock, PageBreak, type LiveRefresher } from "./extensions";
 import { ExportDialog } from "./export-dialog";
 import { COMMENTS_AVAILABLE, CommentsPanel, commentExtensions } from "./comments-slot";
 import { ReviewSlot } from "./review-slot";
+import { AiPanel } from "./ai-panel";
 import type { ReviewInfo } from "@/lib/report-studio/review";
 import { LIVE_TITLES, type CitationAttrs, type JNode, type LiveAttrs, type LiveKind } from "@/lib/report-studio/doc";
 import styles from "./report-editor.module.css";
@@ -56,7 +57,9 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
   const [status, setStatus] = useState<string>("");
   const [conflict, setConflict] = useState<string | null>(null);
   const [showScope, setShowScope] = useState(false);
-  const [panel, setPanel] = useState<"insert" | "revisions" | "comments" | null>("insert");
+  const [panel, setPanel] = useState<"insert" | "revisions" | "comments" | "ai" | null>("insert");
+  // AI-drafted text was inserted since the last saved revision: the next one is marked AI-assisted.
+  const aiUsed = useRef(false);
   const [openComments, setOpenComments] = useState(0);
   const [commentDraft, setCommentDraft] = useState(0);
   const [finalising, setFinalising] = useState(false);
@@ -142,11 +145,12 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     if (!editor) return false;
     const comment = fixedComment ?? prompt("Describe this revision (optional):", "") ?? null;
     if (comment === null) return false;
-    const res = await fetch(`/api/reports/studio/${reportId}/revisions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: editor.getJSON(), comment, base: base.current }) });
+    const res = await fetch(`/api/reports/studio/${reportId}/revisions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: editor.getJSON(), comment, base: base.current, aiAssisted: aiUsed.current }) });
     const body = await res.json().catch(() => ({}));
     if (res.status === 409) { setConflict("Someone saved a newer revision first. Copy your changes, then reload."); return false; }
     if (!res.ok) { setStatus(body.error ?? "Could not save."); return false; }
     dirty.current = false;
+    aiUsed.current = false;
     base.current = body.revision.number;
     loadedFor.current = `${reportId}:${base.current}`;
     setStatus(`Saved revision ${body.revision.number}`);
@@ -203,6 +207,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
         <div className="flex items-center gap-2">
           {COMMENTS_AVAILABLE && <button onClick={() => setPanel(panel === "comments" ? null : "comments")} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:border-zinc-600 ${openComments ? "border-amber-800 text-amber-200" : "border-zinc-800 text-zinc-300"}`}><MessageSquare className="h-3.5 w-3.5" /> Comments{openComments ? ` (${openComments})` : ""}</button>}
           <button onClick={() => setPanel(panel === "revisions" ? null : "revisions")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><History className="h-3.5 w-3.5" /> Revisions ({data.revisions.length})</button>
+          {!ro && <button onClick={() => setPanel(panel === "ai" ? null : "ai")} className="flex items-center gap-1.5 rounded-md border border-violet-900 px-2.5 py-1.5 text-xs text-violet-200 hover:border-violet-700"><Sparkles className="h-3.5 w-3.5" /> Draft with AI</button>}
           {!ro && <button onClick={() => setPanel(panel === "insert" ? null : "insert")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Link2 className="h-3.5 w-3.5" /> Insert from the case</button>}
           <button onClick={() => setExporting(true)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Download className="h-3.5 w-3.5" /> Export</button>
           {!ro && <button onClick={() => saveRevision()} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500"><Save className="h-3.5 w-3.5" /> Save revision</button>}
@@ -243,6 +248,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
           <div className={styles.paper}><EditorContent editor={editor} /></div>
         </div>
         {panel === "insert" && !ro && editor && <InsertPanel reportId={reportId} editor={editor} onClose={() => setPanel(null)} />}
+        {panel === "ai" && !ro && editor && <AiPanel reportId={reportId} editor={editor} onClose={() => setPanel(null)} onUsed={() => { aiUsed.current = true; }} />}
         {panel === "comments" && editor && (
           <CommentsPanel reportId={reportId} editor={editor} canComment={!data.case.closed && data.report.status !== "final"} onClose={() => setPanel(null)} onCount={setOpenComments} startDraft={commentDraft} />
         )}
@@ -345,7 +351,7 @@ function Toolbar({ editor, onComment }: { editor: Editor; onComment?: () => void
 const SOURCE_TABS: { kind: string; label: string }[] = [
   { kind: "evidence", label: "Evidence" }, { kind: "finding", label: "Findings" }, { kind: "timeline", label: "Timeline" }, { kind: "ioc", label: "IOCs" }, { kind: "analysis", label: "Analyses" },
 ];
-const TABLE_KINDS: LiveKind[] = ["findings", "findingSummary", "timeline", "iocs", "evidence", "analyses"];
+const TABLE_KINDS: LiveKind[] = ["findings", "findingSummary", "timeline", "iocs", "evidence", "analyses", "custody"];
 
 function InsertPanel({ reportId, editor, onClose }: { reportId: string; editor: Editor; onClose: () => void }) {
   const [tab, setTab] = useState("evidence");

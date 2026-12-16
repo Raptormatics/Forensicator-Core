@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { formatCaseNumber } from "@/lib/cases/case-number";
 
-type Tpl = { id: string; name: string; description: string };
+type Tpl = { id: string; group: "report" | "document"; name: string; description: string };
 type Case = { id: string; caseSeq: number; title: string; status: string };
 
 function NewReport() {
@@ -17,12 +17,14 @@ function NewReport() {
   const [filter, setFilter] = useState("");
   const [tpl, setTpl] = useState(params.get("template") ?? "incident");
   const [title, setTitle] = useState("");
+  const [language, setLanguage] = useState("en");
+  const [languages, setLanguages] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/cases").then((r) => r.json()).then((b) => setCases(((b.cases ?? []) as Case[]).filter((c) => c.status !== "closed"))).catch(() => setCases([]));
-    fetch("/api/reports/studio/templates").then((r) => r.json()).then((b) => setTemplates(b.templates ?? []));
+    fetch("/api/reports/studio/templates").then((r) => r.json()).then((b) => { setTemplates(b.templates ?? []); setLanguages(b.languages ?? []); });
   }, []);
 
   const shown = useMemo(() => {
@@ -33,7 +35,7 @@ function NewReport() {
   async function create() {
     if (!caseId) { setError("Choose a case."); return; }
     setBusy(true); setError(null);
-    const res = await fetch(`/api/cases/${caseId}/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ template: tpl, title: title.trim() || undefined }) });
+    const res = await fetch(`/api/cases/${caseId}/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ template: tpl, title: title.trim() || undefined, language }) });
     const b = await res.json().catch(() => ({}));
     if (!res.ok) { setBusy(false); setError(b.error ?? "Could not start the report."); return; }
     router.push(`/cases/${caseId}/reports/${b.report.id}`);
@@ -65,17 +67,26 @@ function NewReport() {
 
       <section className="space-y-2">
         <h2 className="text-sm font-semibold text-zinc-300">2. Template</h2>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {templates.map((t) => (
-            <button key={t.id} onClick={() => setTpl(t.id)} className={`text-left rounded-md border p-3 ${tpl === t.id ? "border-teal-600 bg-teal-950/30" : "border-zinc-800 hover:border-zinc-600"}`}>
-              <p className="text-sm text-zinc-100">{t.name}</p><p className="text-xs text-zinc-500 mt-0.5">{t.description}</p>
-            </button>
-          ))}
-        </div>
+        {(["report", "document"] as const).map((g) => (
+          <div key={g} className="space-y-1.5">
+            <p className="text-xs text-zinc-500">{g === "report" ? "Reports" : "Documents"}</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {templates.filter((t) => t.group === g).map((t) => (
+                <button key={t.id} onClick={() => setTpl(t.id)} className={`text-left rounded-md border p-3 ${tpl === t.id ? "border-teal-600 bg-teal-950/30" : "border-zinc-800 hover:border-zinc-600"}`}>
+                  <p className="text-sm text-zinc-100">{t.name}</p><p className="text-xs text-zinc-500 mt-0.5">{t.description}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-sm font-semibold text-zinc-300">3. Title</h2>
+        <h2 className="text-sm font-semibold text-zinc-300">3. Language and title</h2>
+        <select value={language} onChange={(e) => setLanguage(e.target.value)} aria-label="Language" className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200">
+          {languages.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+        </select>
+        <p className="text-xs text-zinc-500">The language of the headings, guidance and tables the template writes, and of what exports add. Case data stays as recorded.</p>
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Optional: the template names it after the case" className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200" />
       </section>
 

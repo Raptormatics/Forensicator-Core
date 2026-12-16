@@ -25,6 +25,8 @@ export type ReportEvidenceItem = {
   imageVerify: string | null; derivedFrom: string | null;
   /** The image this file was extracted or collected from, when it was. */
   derivedFromId: string | null; derivedFromImage: string | null;
+  /** A final report's PDF or Word file that Finalise stored: the case's output, not evidence. */
+  reportOutput: boolean;
 };
 export type ReportAnalysis = { kind: string; id: string; name: string; host: string | null; status: string; findings: number; createdAt: Date; href: string };
 
@@ -37,7 +39,10 @@ export type CaseData = {
   evidence: ReportEvidenceItem[];
   analyses: ReportAnalysis[];
   hosts: string[];
+  /** Custody log of the evidence itself (not files extracted from images), oldest first. */
+  custody: ReportCustodyEvent[];
 };
+export type ReportCustodyEvent = { id: string; itemId: string; item: string; at: Date; action: string; by: string | null; details: string };
 
 const s = (v: unknown) => (typeof v === "string" && v ? v : null);
 
@@ -119,6 +124,22 @@ export async function loadCaseData(caseId: string): Promise<CaseData> {
     folderPath.set(id, p);
     return p;
   };
+  const primaryIds = items.filter((i) => !i.derivedFromId).map((i) => i.id);
+  const outputIds = new Set((primaryIds.length ? await prisma.caseReportExport.findMany({ where: { evidenceItemId: { in: primaryIds } }, select: { evidenceItemId: true } }) : []).map((e) => e.evidenceItemId));
+  const custodyRows = primaryIds.length
+    ? await prisma.evidenceCustodyEvent.findMany({ where: { itemId: { in: primaryIds.filter((id) => !outputIds.has(id)) } }, orderBy: { at: "asc" }, take: 5000 })
+    : [];
+  const itemName = new Map(items.map((i) => [i.id, `${pathOf(i.folderId) === "/" ? "" : pathOf(i.folderId)}/${i.name}`]));
+  const brief = (d: unknown): string => {
+    if (!d || typeof d !== "object") return "";
+    return Object.entries(d as Record<string, unknown>)
+      .filter(([k, v]) => v !== null && v !== undefined && v !== "" && !["sha1", "md5", "storageSource", "deduplicated", "reportId"].includes(k))
+      .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`).join("; ").slice(0, 300);
+  };
+  const custodyLog = custodyRows.map((c) => ({ id: c.id, itemId: c.itemId, item: itemName.get(c.itemId) ?? "", at: c.at, action: c.action, by: c.actorEmail, details: brief(c.details) }));
+  const outputs = items.length
+    ? new Set((await prisma.caseReportExport.findMany({ where: { evidenceItemId: { in: items.map((i) => i.id) } }, select: { evidenceItemId: true } })).map((e) => e.evidenceItemId))
+    : new Set<string | null>();
   const custodyCounts = items.length
     ? await prisma.evidenceCustodyEvent.groupBy({ by: ["itemId"], where: { itemId: { in: items.map((i) => i.id) } }, _count: true })
     : [];
@@ -130,6 +151,7 @@ export async function loadCaseData(caseId: string): Promise<CaseData> {
     derivedFrom: i.derivedFrom ? `${(i.derivedFrom as { imageName?: string }).imageName ?? "image"} ${(i.derivedFrom as { path?: string }).path ?? ""}` : null,
     derivedFromId: i.derivedFromId ?? null,
     derivedFromImage: (i.derivedFrom as { imageName?: string } | null)?.imageName ?? null,
+    reportOutput: outputs.has(i.id),
   }));
 
   const analyses: ReportAnalysis[] = [
@@ -149,6 +171,6 @@ export async function loadCaseData(caseId: string): Promise<CaseData> {
       closureSummary: s(k.closureSummary), closureDisposition: s(k.closureDisposition),
     },
     notes: notes.map((n) => ({ content: n.content, createdAt: n.createdAt, author: n.author?.name || n.author?.email || "" })),
-    findings, timeline, iocs: [...iocMap.values()], evidence, analyses, hosts,
+    findings, timeline, iocs: [...iocMap.values()], evidence, analyses, hosts, custody: custodyLog,
   };
 }

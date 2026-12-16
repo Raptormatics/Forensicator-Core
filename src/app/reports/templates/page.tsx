@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { LayoutTemplate, Loader2 } from "lucide-react";
 
-type Tpl = { id: string; name: string; description: string; outline: string[] };
+type Tpl = { id: string; group: "report" | "document"; name: string; description: string; outline: string[] };
 
 export default function ReportTemplatesPage() {
   const [templates, setTemplates] = useState<Tpl[] | null>(null);
@@ -21,8 +21,11 @@ export default function ReportTemplatesPage() {
       {templates === null ? (
         <div className="py-16 text-center text-zinc-600"><Loader2 className="inline h-5 w-5 animate-spin" /></div>
       ) : (
+        <div className="space-y-6">{(["report", "document"] as const).map((g) => (
+        <section key={g} className="space-y-2">
+        <h2 className="text-sm font-semibold text-zinc-300">{g === "report" ? "Reports" : "Documents"}</h2>
         <div className="grid gap-3 sm:grid-cols-2">
-          {templates.map((t) => (
+          {templates.filter((t) => t.group === g).map((t) => (
             <section key={t.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col">
               <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2"><LayoutTemplate className="h-4 w-4 text-zinc-500" /> {t.name}</h2>
               <p className="text-xs text-zinc-400 mt-1">{t.description}</p>
@@ -33,6 +36,8 @@ export default function ReportTemplatesPage() {
             </section>
           ))}
         </div>
+        </section>
+        ))}</div>
       )}
     </div>
   );

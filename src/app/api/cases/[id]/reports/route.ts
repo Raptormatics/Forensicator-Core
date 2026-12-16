@@ -9,6 +9,8 @@ import { prisma } from "@/lib/db/prisma";
 import { evidenceActor, caseFor, isClosed, jsonSafe } from "@/lib/evidence/access";
 import { loadCaseData } from "@/lib/report-studio/case-data";
 import { templateById } from "@/lib/report-studio/templates";
+import { langOf } from "@/lib/report-studio/i18n";
+import { headingsOf } from "@/lib/report-studio/doc";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,11 +42,13 @@ export async function POST(req: NextRequest, props: Params) {
   const body = await req.json().catch(() => ({}));
   const template = templateById(typeof body?.template === "string" ? body.template : "");
   if (!template) return NextResponse.json({ error: "Choose a template." }, { status: 400 });
-  const language = body?.language === "fr" ? "fr" : "en";
+  const language = langOf(body?.language);
   const author = (await prisma.user.findUnique({ where: { id: who.actor.id }, select: { name: true, email: true } }));
   const data = await loadCaseData(kase.id);
-  const built = template.build(data, { author: author?.name || author?.email || "" });
-  const title = typeof body?.title === "string" && body.title.trim() ? body.title.trim().slice(0, 200) : `${template.name}: ${kase.title}`;
+  const built = template.build(data, { author: author?.name || author?.email || "", lang: language });
+  // Default title: the draft's own heading, in its language ("Rapport d'incident : …").
+  const h1 = template.id === "blank" ? null : headingsOf(built.doc).find((h) => h.level === 1)?.text;
+  const title = typeof body?.title === "string" && body.title.trim() ? body.title.trim().slice(0, 200) : (h1 || `${template.name}: ${kase.title}`).slice(0, 200);
   const report = await prisma.$transaction(async (tx) => {
     const r = await tx.caseReport.create({
       data: { caseId: kase.id, organizationId: kase.organizationId, title, template: template.id, language, latestRevision: 1, scope: (built.scope ?? undefined) as Prisma.InputJsonValue | undefined, createdById: who.actor.id },

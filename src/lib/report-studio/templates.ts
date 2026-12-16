@@ -1,28 +1,32 @@
 /**
- * Built-in report templates: each builds a first draft from the case's data, and says what it
- * included and why (the "scope" shown when the report is created). The Executive summary and
- * Technical report replace the old generated PDFs (src/lib/reports/pdf-*.ts).
+ * Built-in templates: each builds a first draft from the case's data, in the report's language,
+ * and says what it included and why (the "scope" shown when the report is created). Reports
+ * (incident, forensic, executive, technical, blank) and documents (intake form, chain of custody
+ * record, evidence destruction certificate). The Executive summary and Technical report replace
+ * the old generated PDFs.
  */
 import type { CaseData } from "./case-data";
 import { SOURCE_LABEL } from "./case-data";
 import { buildLive, selectFindings, type FindingParams } from "./live-blocks";
 import { bullets, doc, heading, live, para, placeholder, table, bold, pageBreak, type JNode } from "./doc";
+import { phrases, type Lang, type Phrases } from "./i18n";
 
-export type TemplateId = "incident" | "forensic" | "executive" | "technical" | "blank";
+export type TemplateId = "incident" | "forensic" | "executive" | "technical" | "blank" | "intake" | "custody" | "destruction";
 export type Scope = {
   included: { label: string; count: number }[];
   excluded: { label: string; count: number; reason: string }[];
   rules: string[];
 };
-export type Template = { id: TemplateId; name: string; description: string;
+type BuildOpts = { author: string; lang: Lang };
+export type Template = { id: TemplateId; group: "report" | "document"; name: string; description: string;
   /** The sections of a first draft, for the Templates page. */
   outline: string[];
-  build: (data: CaseData, opts: { author: string }) => { doc: JNode; scope: Scope | null } };
+  build: (data: CaseData, opts: BuildOpts) => { doc: JNode; scope: Scope | null } };
 
 const caseNo = (seq: number) => `CASE-${String(seq).padStart(4, "0")}`;
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "—");
 
-/** The finding selection a first draft uses, and its reasons. */
+/** The finding selection a first draft uses, and its reasons (shown in the app: English). */
 function findingScope(data: CaseData): { params: FindingParams; scope: Scope } {
   const inv = data.findings.filter((f) => f.source === "investigation");
   const triaged = inv.filter((f) => ["confirmed", "escalated", "resolved"].includes(f.status ?? ""));
@@ -64,141 +68,150 @@ function findingScope(data: CaseData): { params: FindingParams; scope: Scope } {
   };
 }
 
-function summaryText(data: CaseData): string {
+function summaryText(data: CaseData, P: Phrases): string {
   const counted = data.findings.filter((f) => f.status !== "false_positive");
-  const high = counted.filter((f) => f.rank >= 3).length;
   const bySource = new Map<string, number>();
   for (const f of counted) bySource.set(SOURCE_LABEL[f.source], (bySource.get(SOURCE_LABEL[f.source]) ?? 0) + 1);
-  const parts = [...bySource].map(([s, n]) => `${n} from ${s}`).join(", ");
-  return `Case ${caseNo(data.case.caseSeq)}, "${data.case.title}", covers ${data.analyses.length} analys${data.analyses.length === 1 ? "is" : "es"} ` +
-    `across ${data.hosts.length} host${data.hosts.length === 1 ? "" : "s"}, opened ${day(data.case.createdAt)}. ` +
-    `It surfaced ${counted.length} finding${counted.length === 1 ? "" : "s"}${parts ? ` (${parts})` : ""}, ${high} of them rated Important or Notable. ` +
-    `${primaryEvidence(data).length} evidence item${primaryEvidence(data).length === 1 ? " is" : "s are"} held in the Evidence Store${derivedCount(data) ? `, with ${derivedCount(data)} file${derivedCount(data) === 1 ? "" : "s"} extracted from images,` : ""} and ${data.iocs.length} indicator${data.iocs.length === 1 ? " was" : "s were"} identified.`;
+  return P.tpl.summary({
+    caseNo: caseNo(data.case.caseSeq), title: data.case.title, analyses: data.analyses.length, hosts: data.hosts.length, opened: day(data.case.createdAt),
+    findings: counted.length, parts: [...bySource].map(([s, n]) => P.tpl.fromSource(n, s)).join(", "), high: counted.filter((f) => f.rank >= 3).length,
+    evidence: primaryEvidence(data).length, extracted: derivedCount(data), iocs: data.iocs.length,
+  });
 }
 
-const primaryEvidence = (data: CaseData) => data.evidence.filter((e) => !e.derivedFromId);
-const derivedCount = (data: CaseData) => data.evidence.length - primaryEvidence(data).length;
+const primaryEvidence = (data: CaseData) => data.evidence.filter((e) => !e.derivedFromId && !e.reportOutput);
+const derivedCount = (data: CaseData) => data.evidence.filter((e) => e.derivedFromId).length;
 
-function caseFacts(data: CaseData, author: string): JNode {
+function caseFacts(data: CaseData, author: string, P: Phrases): JNode {
+  const F = P.facts;
   return table(null, [
-    ["Case", `${caseNo(data.case.caseSeq)} — ${data.case.title}`],
-    ["Severity / status", `${data.case.severity} / ${data.case.status}`],
-    ["Opened", day(data.case.createdAt)],
-    ...(data.case.closedAt ? [["Closed", day(data.case.closedAt)]] : []),
-    ["Hosts", data.hosts.join(", ") || "—"],
-    ["Prepared by", author],
-    ["Report date", day(new Date())],
+    [F.case, `${caseNo(data.case.caseSeq)} — ${data.case.title}`],
+    [F.severityStatus, `${data.case.severity} / ${data.case.status}`],
+    [F.opened, day(data.case.createdAt)],
+    ...(data.case.closedAt ? [[F.closed, day(data.case.closedAt)]] : []),
+    [F.hosts, data.hosts.join(", ") || "—"],
+    [F.preparedBy, author],
+    [F.reportDate, day(new Date())],
   ]);
 }
 
-const notesSection = (data: CaseData): JNode[] =>
-  data.notes.length ? [para(bold("Case notes")), bullets(data.notes.map((n) => `${day(n.createdAt)} — ${n.author}: ${n.content}`))] : [];
+const notesSection = (data: CaseData, P: Phrases): JNode[] =>
+  data.notes.length ? [para(bold(P.facts.caseNotes)), bullets(data.notes.map((n) => `${day(n.createdAt)} — ${n.author}: ${n.content}`))] : [];
+
+/** A form table: one label per row, the answer to fill in. */
+const formRows = (labels: string[]): JNode => table(null, labels.map((l) => [l, ""]));
+/** Signature table: a header row and one row per role. */
+const signTable = (cols: string[], roles: string[]): JNode => table(cols, roles.map((r) => [r, ...cols.slice(1).map(() => "")]));
 
 export const TEMPLATES: Template[] = [
   {
-    id: "incident", name: "Incident report",
+    id: "incident", group: "report", name: "Incident report",
     description: "What happened, when, what was affected, the evidence, and what to do: for the client or management.",
     outline: ["Case details", "1. Executive summary", "2. Background and scope (analyses performed)", "3. Timeline of events (Notable and above)", "4. Findings (Important and Notable, or triaged)", "5. Indicators of compromise", "6. Recommendations", "7. Conclusion", "Appendix A. Evidence register"],
-    build: (data, { author }) => {
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.incident;
       const { params, scope } = findingScope(data);
       return {
         scope,
         doc: doc(
-          heading(1, `Incident report: ${data.case.title}`),
-          caseFacts(data, author),
-          heading(2, "1. Executive summary"),
-          para(summaryText(data)),
-          placeholder("Summarise the incident, its impact and the main recommendation in plain language."),
-          heading(2, "2. Background and scope"),
-          ...(data.case.description ? [para(data.case.description)] : [placeholder("What was reported, by whom, and what the investigation was asked to establish.")]),
-          live(buildLive("analyses", {}, data, "Analyses performed")),
-          heading(2, "3. Timeline of events"),
-          live(buildLive("timeline", { minRank: 3, limit: 200 }, data, "Key events")),
-          heading(2, "4. Findings"),
-          live(buildLive("findings", params as Record<string, unknown>, data)),
-          placeholder("Explain what the findings mean: how the attacker got in, what they did, what was affected."),
-          heading(2, "5. Indicators of compromise"),
-          live(buildLive("iocs", { limit: 500 }, data)),
-          heading(2, "6. Recommendations"),
-          placeholder("Containment, eradication, recovery and lessons learned."),
-          heading(2, "7. Conclusion"),
-          placeholder("The answer to the questions in the scope."),
+          heading(1, T.title(data.case.title)),
+          caseFacts(data, author, P),
+          heading(2, T.s1),
+          para(summaryText(data, P)),
+          placeholder(T.s1ph),
+          heading(2, T.s2),
+          ...(data.case.description ? [para(data.case.description)] : [placeholder(T.s2ph)]),
+          live(buildLive("analyses", {}, data, P.live.analysesPerformed, lang)),
+          heading(2, T.s3),
+          live(buildLive("timeline", { minRank: 3, limit: 200 }, data, P.live.keyEvents, lang)),
+          heading(2, T.s4),
+          live(buildLive("findings", params as Record<string, unknown>, data, undefined, lang)),
+          placeholder(T.s4ph),
+          heading(2, T.s5),
+          live(buildLive("iocs", { limit: 500 }, data, undefined, lang)),
+          heading(2, T.s6),
+          placeholder(T.s6ph),
+          heading(2, T.s7),
+          placeholder(T.s7ph),
           pageBreak(),
-          heading(2, "Appendix A. Evidence register"),
-          live(buildLive("evidence", {}, data)),
-          ...notesSection(data),
+          heading(2, T.appendix),
+          live(buildLive("evidence", {}, data, undefined, lang)),
+          ...notesSection(data, P),
         ),
       };
     },
   },
   {
-    id: "forensic", name: "Forensic examination report",
+    id: "forensic", group: "report", name: "Forensic examination report",
     description: "Evidence received, methods, examination and conclusions, with hashes and chain of custody: for legal or HR proceedings.",
     outline: ["Case details", "1. Instructions", "2. Evidence received (register with hashes and custody)", "3. Methodology (analyses performed)", "4. Examination and findings", "5. Timeline", "6. Conclusions", "7. Declaration"],
-    build: (data, { author }) => {
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.forensic;
       const { params, scope } = findingScope(data);
       return {
         scope,
         doc: doc(
-          heading(1, `Forensic examination report: ${data.case.title}`),
-          caseFacts(data, author),
-          heading(2, "1. Instructions"),
-          placeholder("Who instructed the examination, when, and the questions to be answered."),
-          heading(2, "2. Evidence received"),
-          para("The following items were received and held in Forensicator's Evidence Store. Each was hashed (SHA-256, SHA-1, MD5) on arrival and every action on it is recorded in its chain of custody."),
-          live(buildLive("evidence", {}, data)),
-          heading(2, "3. Methodology"),
-          para("Disk images were examined read-only; where an image stores an acquisition hash, its data was verified against it. Files of interest were extracted with their location in the image recorded. Analyses were performed with Forensicator."),
-          placeholder("Add the tools, versions and procedures relevant to this examination."),
-          live(buildLive("analyses", {}, data, "Analyses performed")),
-          heading(2, "4. Examination and findings"),
-          live(buildLive("findings", params as Record<string, unknown>, data)),
-          placeholder("Describe each relevant finding, citing the evidence it was found in."),
-          heading(2, "5. Timeline"),
-          live(buildLive("timeline", { minRank: 3, limit: 300 }, data)),
-          heading(2, "6. Conclusions"),
-          placeholder("Answer each question in the instructions, stating the level of confidence."),
-          heading(2, "7. Declaration"),
-          para(`I, ${author}, confirm that this report is accurate to the best of my knowledge and that the evidence was handled as recorded in its chain of custody.`),
+          heading(1, T.title(data.case.title)),
+          caseFacts(data, author, P),
+          heading(2, T.s1),
+          placeholder(T.s1ph),
+          heading(2, T.s2),
+          para(T.s2text),
+          live(buildLive("evidence", {}, data, undefined, lang)),
+          heading(2, T.s3),
+          para(T.s3text),
+          placeholder(T.s3ph),
+          live(buildLive("analyses", {}, data, P.live.analysesPerformed, lang)),
+          heading(2, T.s4),
+          live(buildLive("findings", params as Record<string, unknown>, data, undefined, lang)),
+          placeholder(T.s4ph),
+          heading(2, T.s5),
+          live(buildLive("timeline", { minRank: 3, limit: 300 }, data, undefined, lang)),
+          heading(2, T.s6),
+          placeholder(T.s6ph),
+          heading(2, T.s7),
+          para(T.declaration(author)),
         ),
       };
     },
   },
   {
-    id: "executive", name: "Executive summary",
+    id: "executive", group: "report", name: "Executive summary",
     description: "A short overview for decision makers: summary, key figures, the most serious findings. Replaces the generated executive PDF.",
     outline: ["Case details", "Summary", "Key figures and findings by analysis", "Most serious findings", "Recommendations"],
-    build: (data, { author }) => {
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.executive;
       const { params, scope } = findingScope(data);
       const counted = data.findings.filter((f) => f.status !== "false_positive");
       return {
         scope,
         doc: doc(
-          heading(1, `Executive summary: ${data.case.title}`),
-          caseFacts(data, author),
-          heading(2, "Summary"),
-          para(summaryText(data)),
-          placeholder("Add the business impact and the decisions needed."),
-          heading(2, "Key figures"),
-          table(["Findings", "Important", "Notable", "Evidence items", "Indicators"], [[
+          heading(1, T.title(data.case.title)),
+          caseFacts(data, author, P),
+          heading(2, T.summary),
+          para(summaryText(data, P)),
+          placeholder(T.summaryPh),
+          heading(2, T.keyFigures),
+          table(T.figures, [[
             String(counted.length), String(counted.filter((f) => f.severity === "Important").length), String(counted.filter((f) => f.severity === "Notable").length),
             String(primaryEvidence(data).length), String(data.iocs.length),
           ]]),
-          live(buildLive("findingSummary", {}, data)),
-          heading(2, "Most serious findings"),
-          live(buildLive("findings", { ...params, limit: 20 } as Record<string, unknown>, data, "Most serious findings")),
-          heading(2, "Recommendations"),
-          placeholder("What should be done now."),
-          ...(data.case.tags.length ? [para(bold("Tags: "), data.case.tags.join(" · "))] : []),
+          live(buildLive("findingSummary", {}, data, undefined, lang)),
+          heading(2, T.serious),
+          live(buildLive("findings", { ...params, limit: 20 } as Record<string, unknown>, data, T.serious, lang)),
+          heading(2, T.recommendations),
+          placeholder(T.recommendationsPh),
+          ...(data.case.tags.length ? [para(bold(P.facts.tags), data.case.tags.join(" · "))] : []),
         ),
       };
     },
   },
   {
-    id: "technical", name: "Technical report",
+    id: "technical", group: "report", name: "Technical report",
     description: "Every finding, indicator and timeline event, by analysis: for the technical team. Replaces the generated technical PDF.",
     outline: ["Case details", "Findings by analysis and severity", "Analyses performed", "Every finding", "Indicators of compromise", "Timeline", "Evidence register"],
-    build: (data, { author }) => {
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.technical;
       const sources = [...new Set(data.findings.map((f) => f.source))];
       return {
         scope: {
@@ -207,27 +220,90 @@ export const TEMPLATES: Template[] = [
           rules: ["The technical report includes every finding of every severity, by analysis."],
         },
         doc: doc(
-          heading(1, `Technical report: ${data.case.title}`),
-          caseFacts(data, author),
+          heading(1, T.title(data.case.title)),
+          caseFacts(data, author, P),
           ...(data.case.description ? [para(data.case.description)] : []),
-          live(buildLive("findingSummary", {}, data)),
-          live(buildLive("analyses", {}, data)),
-          ...sources.flatMap((s) => [heading(2, `${SOURCE_LABEL[s]} findings`), live(buildLive("findings", { sources: [s], minRank: 1, group: true, limit: 1000 }, data, `${SOURCE_LABEL[s]} findings`))]),
-          heading(2, "Indicators of compromise"),
-          live(buildLive("iocs", { limit: 2000 }, data)),
-          heading(2, "Timeline"),
-          live(buildLive("timeline", { minRank: 1, limit: 2000 }, data)),
-          heading(2, "Evidence register"),
-          live(buildLive("evidence", {}, data)),
-          ...notesSection(data),
+          live(buildLive("findingSummary", {}, data, undefined, lang)),
+          live(buildLive("analyses", {}, data, undefined, lang)),
+          ...sources.flatMap((s) => [heading(2, P.live.findingsOf(SOURCE_LABEL[s])), live(buildLive("findings", { sources: [s], minRank: 1, group: true, limit: 1000 }, data, P.live.findingsOf(SOURCE_LABEL[s]), lang))]),
+          heading(2, T.iocs),
+          live(buildLive("iocs", { limit: 2000 }, data, undefined, lang)),
+          heading(2, T.timeline),
+          live(buildLive("timeline", { minRank: 1, limit: 2000 }, data, undefined, lang)),
+          heading(2, T.evidence),
+          live(buildLive("evidence", {}, data, undefined, lang)),
+          ...notesSection(data, P),
         ),
       };
     },
   },
   {
-    id: "blank", name: "Blank report", description: "A title and the case details; write the rest.",
+    id: "blank", group: "report", name: "Blank report", description: "A title and the case details; write the rest.",
     outline: ["Case details"],
-    build: (data, { author }) => ({ scope: null, doc: doc(heading(1, data.case.title), caseFacts(data, author), para()) }),
+    build: (data, { author, lang }) => ({ scope: null, doc: doc(heading(1, data.case.title), caseFacts(data, author, phrases(lang)), para()) }),
+  },
+  {
+    id: "intake", group: "document", name: "Incident intake form",
+    description: "How the incident was reported and what was known at the start: reporter, incident, affected systems, actions taken, contacts and authorization to investigate.",
+    outline: ["Case details", "1. Report", "2. Incident", "3. Affected systems and people", "4. Initial indicators", "5. Actions already taken", "6. Contacts", "7. Authorization (signatures)"],
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.intake;
+      return {
+        scope: null,
+        doc: doc(
+          heading(1, T.title(data.case.title)),
+          para(T.intro),
+          caseFacts(data, author, P),
+          heading(2, T.reported), formRows(T.reportedRows),
+          heading(2, T.incident), formRows(T.incidentRows),
+          ...(data.case.description ? [para(data.case.description)] : []),
+          heading(2, T.affected), placeholder(T.affectedPh),
+          heading(2, T.indicators), placeholder(T.indicatorsPh),
+          heading(2, T.actions), placeholder(T.actionsPh),
+          heading(2, T.contacts), signTable(T.contactCols, T.contactRoles),
+          heading(2, T.ack), para(T.ackText), signTable(T.signCols, T.signRoles),
+        ),
+      };
+    },
+  },
+  {
+    id: "custody", group: "document", name: "Chain of custody record",
+    description: "The case's evidence with its hashes, and every action recorded on it in the Evidence Store, with a table for transfers outside Forensicator.",
+    outline: ["Case details", "1. Evidence (register with hashes)", "2. Custody log (every recorded action)", "3. Transfers outside Forensicator (signatures)"],
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.custody;
+      return {
+        scope: { included: [{ label: "Evidence Store items", count: primaryEvidence(data).length }, { label: "Custody events of those items", count: data.custody.length }], excluded: derivedCount(data) ? [{ label: "Files extracted from images", count: derivedCount(data), reason: "their custody is summarised by their image; insert the evidence register with all files to list them" }] : [], rules: [] },
+        doc: doc(
+          heading(1, T.title(data.case.title)),
+          para(T.intro),
+          caseFacts(data, author, P),
+          heading(2, T.register), live(buildLive("evidence", {}, data, undefined, lang)),
+          heading(2, T.log), para(T.logNote), live(buildLive("custody", {}, data, undefined, lang)),
+          heading(2, T.sign), table(T.signCols, [T.signCols.map(() => ""), T.signCols.map(() => ""), T.signCols.map(() => "")]),
+        ),
+      };
+    },
+  },
+  {
+    id: "destruction", group: "document", name: "Evidence destruction certificate",
+    description: "Certifies that the case's evidence was destroyed: the items with their hashes, how and when, and the signatures of who destroyed, witnessed and authorized it.",
+    outline: ["Case details", "1. Evidence destroyed (register with hashes)", "2. Destruction (authorization, reason, method, date)", "3. Declaration and signatures"],
+    build: (data, { author, lang }) => {
+      const P = phrases(lang); const T = P.tpl.destruction;
+      return {
+        scope: null,
+        doc: doc(
+          heading(1, T.title(data.case.title)),
+          para(T.intro),
+          caseFacts(data, author, P),
+          heading(2, T.items), para(T.itemsNote), live(buildLive("evidence", {}, data, undefined, lang)),
+          heading(2, T.method), formRows(T.methodRows), placeholder(T.methodPh),
+          heading(2, T.declaration), para(T.declarationText),
+          signTable(T.signCols, T.signRoles),
+        ),
+      };
+    },
   },
 ];
 

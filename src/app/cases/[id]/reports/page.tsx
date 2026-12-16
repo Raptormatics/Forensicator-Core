@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, FileText, Loader2, Plus, Trash2 } from "lucide-react";
 
 type Row = { id: string; title: string; template: string; status: string; latestRevision: number; updatedAt: string; createdBy: string | null; workingAt: string | null };
-type Tpl = { id: string; name: string; description: string };
+type Tpl = { id: string; group: "report" | "document"; name: string; description: string };
 
 export default function CaseReportsPage() {
   const { id: caseId } = useParams<{ id: string }>();
@@ -18,6 +18,8 @@ export default function CaseReportsPage() {
   const [creating, setCreating] = useState(false);
   const [tpl, setTpl] = useState("incident");
   const [title, setTitle] = useState("");
+  const [language, setLanguage] = useState("en");
+  const [languages, setLanguages] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,13 +31,13 @@ export default function CaseReportsPage() {
   }, [caseId]);
   useEffect(() => {
     load();
-    fetch("/api/reports/studio/templates").then((r) => r.json()).then((b) => setTemplates(b.templates ?? []));
+    fetch("/api/reports/studio/templates").then((r) => r.json()).then((b) => { setTemplates(b.templates ?? []); setLanguages(b.languages ?? []); });
     fetch(`/api/cases/${caseId}`).then((r) => r.json()).then((b) => setKase(b.case ?? null)).catch(() => {});
   }, [load, caseId]);
 
   async function create() {
     setBusy(true); setError(null);
-    const res = await fetch(`/api/cases/${caseId}/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ template: tpl, title: title.trim() || undefined }) });
+    const res = await fetch(`/api/cases/${caseId}/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ template: tpl, title: title.trim() || undefined, language }) });
     const b = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) { setError(b.error ?? "Could not start the report."); return; }
@@ -69,7 +71,12 @@ export default function CaseReportsPage() {
               </button>
             ))}
           </div>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200" />
+          <div className="flex gap-2">
+            <select value={language} onChange={(e) => setLanguage(e.target.value)} aria-label="Language" className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200">
+              {languages.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-200" />
+          </div>
           <div className="flex gap-2">
             <button disabled={busy} onClick={create} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500 disabled:opacity-50">{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Create the first draft</button>
             <button onClick={() => setCreating(false)} className="rounded-md border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400">Cancel</button>

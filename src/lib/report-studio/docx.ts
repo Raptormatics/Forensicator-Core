@@ -18,6 +18,7 @@ import {
 } from "docx";
 import type { CitationAttrs, JNode, LiveAttrs, Mark } from "./doc";
 import { citeKey, citeNumbers, revisionLabel, type ExportModel } from "./export-model";
+import { phrases, type Phrases } from "./i18n";
 
 const ACCENT = "0F766E";
 const MUTED = "6B7280";
@@ -25,7 +26,7 @@ const RED = "B91C1C";
 const HEAD_FILL = "F3F4F6";
 const MAX_W = 600; // px at 96 dpi: A4 less margins
 
-type Ctx = { cite: Map<string, number>; plainLists: boolean; listInstance: number };
+type Ctx = { cite: Map<string, number>; plainLists: boolean; listInstance: number; P: Phrases };
 
 const anchor = (n: number) => `cite_${n}`; // Word bookmark names: letters, digits, underscore
 
@@ -102,9 +103,9 @@ export function columnShares(columns: string[], rows: string[][]): number[] {
   return weight.map((w) => (w / total) * 100);
 }
 
-function liveTable(a: LiveAttrs): FileChild[] {
+function liveTable(a: LiveAttrs, P: Phrases): FileChild[] {
   const out: FileChild[] = [new Paragraph({ children: [new TextRun({ text: a.title, bold: true, size: 20 })], spacing: { before: 120, after: 60 }, keepNext: true })];
-  if (!a.rows.length) out.push(new Paragraph({ children: [new TextRun({ text: "None.", italics: true, color: MUTED, size: 18 })] }));
+  if (!a.rows.length) out.push(new Paragraph({ children: [new TextRun({ text: P.out.none, italics: true, color: MUTED, size: 18 })] }));
   else {
     const shares = columnShares(a.columns, a.rows.map((r) => r.cells));
     const cell = (t: string, head: boolean, i: number) => new TableCell({
@@ -120,8 +121,8 @@ function liveTable(a: LiveAttrs): FileChild[] {
       ],
     }));
   }
-  const note = a.total > a.rows.length ? `Showing ${a.rows.length} of ${a.total}. ` : "";
-  out.push(new Paragraph({ children: [new TextRun({ text: `${note}Data as of ${a.refreshedAt.replace("T", " ").slice(0, 16)} UTC.`, size: 14, color: MUTED })], spacing: { after: 160 } }));
+  const note = a.total > a.rows.length ? P.out.showing(a.rows.length, a.total) : "";
+  out.push(new Paragraph({ children: [new TextRun({ text: `${note}${P.out.dataAsOf(a.refreshedAt.replace("T", " ").slice(0, 16))}`, size: 14, color: MUTED })], spacing: { after: 160 } }));
   return out;
 }
 
@@ -170,7 +171,7 @@ function block(n: JNode, ctx: Ctx): FileChild[] {
       return [new Paragraph({ children: [new PageBreak()] })];
     case "image": {
       const img = imageOf(String(n.attrs?.src ?? ""));
-      if (!img) return [new Paragraph({ children: [new TextRun({ text: "[image: only PNG and JPEG images are exported]", italics: true, color: MUTED })] })];
+      if (!img) return [new Paragraph({ children: [new TextRun({ text: ctx.P.out.imageNotExported, italics: true, color: MUTED })] })];
       return [new Paragraph({ children: [new ImageRun({ type: img.type, data: img.data, transformation: { width: img.w, height: img.h }, altText: { name: "image", title: String(n.attrs?.title ?? ""), description: String(n.attrs?.alt ?? "") } })], spacing: { after: 120 } })];
     }
     case "table": {
@@ -193,7 +194,7 @@ function block(n: JNode, ctx: Ctx): FileChild[] {
       }), new Paragraph({ children: [], spacing: { after: 60 } })];
     }
     case "liveBlock":
-      return liveTable(n.attrs as unknown as LiveAttrs);
+      return liveTable(n.attrs as unknown as LiveAttrs, ctx.P);
     default:
       return (n.content ?? []).flatMap((c) => block(c, ctx));
   }
@@ -201,8 +202,9 @@ function block(n: JNode, ctx: Ctx): FileChild[] {
 
 function appendix(m: ExportModel): FileChild[] {
   if (!m.cited.length) return [];
+  const P = phrases(m.lang);
   return [
-    new Paragraph({ heading: HeadingLevel.HEADING_2, pageBreakBefore: true, children: [new TextRun("Evidence cited")] }),
+    new Paragraph({ heading: HeadingLevel.HEADING_2, pageBreakBefore: true, children: [new TextRun(P.out.evidenceCited)] }),
     ...m.cited.flatMap((c, i) => {
       const extra = m.citedDetail.get(citeKey(c));
       const lines = extra?.lines ?? (c.detail ? [c.detail] : []);
@@ -212,7 +214,7 @@ function appendix(m: ExportModel): FileChild[] {
           children: [
             new Bookmark({ id: anchor(i + 1), children: [new TextRun({ text: `[${i + 1}] `, bold: true, color: ACCENT })] }),
             new TextRun({ text: extra?.title ?? c.label, bold: true }),
-            new TextRun({ text: `  (${c.kind})`, color: MUTED, size: 16 }),
+            new TextRun({ text: `  (${P.citationKind[c.kind] ?? c.kind})`, color: MUTED, size: 16 }),
           ],
         }),
         ...lines.map((l, j) => new Paragraph({ children: [new TextRun({ text: l, size: 16, color: "374151" })], keepNext: j < lines.length - 1, spacing: { after: 0 } })),
@@ -223,6 +225,7 @@ function appendix(m: ExportModel): FileChild[] {
 
 function titleBlock(m: ExportModel, withLogo: boolean): FileChild[] {
   const draft = m.status !== "final";
+  const P = phrases(m.lang);
   return [
     ...(withLogo && m.brand?.logo ? (() => {
       const img = imageOf(`data:image/${m.brand.logo.type === "jpg" ? "jpeg" : "png"};base64,${m.brand.logo.data.toString("base64")}`);
@@ -230,15 +233,15 @@ function titleBlock(m: ExportModel, withLogo: boolean): FileChild[] {
     })() : [new Paragraph({ children: [], spacing: { before: 2400 } })]),
     new Paragraph({ children: [new TextRun({ text: m.caseLabel, color: ACCENT, size: 20 })], spacing: { after: 120 } }),
     new Paragraph({ heading: HeadingLevel.TITLE, children: [new TextRun(m.title)] }),
-    new Paragraph({ children: [new TextRun({ text: `Prepared by ${m.author}`, color: MUTED })] }),
+    new Paragraph({ children: [new TextRun({ text: P.out.preparedBy(m.author), color: MUTED })] }),
     new Paragraph({ children: [new TextRun({ text: m.date, color: MUTED })], spacing: { after: 360 } }),
-    ...(draft ? [new Paragraph({ children: [new TextRun({ text: "DRAFT — not for distribution", color: RED, bold: true })] })] : []),
+    ...(draft ? [new Paragraph({ children: [new TextRun({ text: P.out.draftBanner, color: RED, bold: true })] })] : []),
     new Paragraph({ children: [new PageBreak()] }),
-    new Paragraph({ children: [new TextRun({ text: "Contents", bold: true, size: 28, color: ACCENT })], spacing: { after: 160 } }),
+    new Paragraph({ children: [new TextRun({ text: P.out.contents, bold: true, size: 28, color: ACCENT })], spacing: { after: 160 } }),
     // A plain TOC field, filled in by Word when the document opens (updateFields). Not the
     // library's TableOfContents: its content-control wrapper makes Word crash when a document is
     // closed after "Save as PDF" (Word 16, seen 2026-12).
-    new Paragraph({ children: [new SimpleField('TOC \\o "1-2" \\h \\z \\u', "Right-click here and choose Update Field to build the contents.")] }),
+    new Paragraph({ children: [new SimpleField('TOC \\o "1-2" \\h \\z \\u', P.out.updateToc)] }),
     new Paragraph({ children: [new PageBreak()] }),
   ];
 }
@@ -253,7 +256,7 @@ const numbering = {
 export async function reportDocx(m: ExportModel, letterhead?: Buffer | null): Promise<Buffer> {
   const draft = m.status !== "final";
   if (letterhead) {
-    const ctx: Ctx = { cite: citeNumbers(m), plainLists: true, listInstance: 0 };
+    const ctx: Ctx = { cite: citeNumbers(m), plainLists: true, listInstance: 0, P: phrases(m.lang) };
     const body = [...titleBlock(m, false), ...(m.doc.content ?? []).flatMap((n) => block(n, ctx)), ...appendix(m)];
     const text = (t: string) => ({ type: PatchType.PARAGRAPH, children: [new TextRun(t)] });
     const out = await patchDocument({
@@ -266,7 +269,7 @@ export async function reportDocx(m: ExportModel, letterhead?: Buffer | null): Pr
     return Buffer.from(out);
   }
 
-  const ctx: Ctx = { cite: citeNumbers(m), plainLists: false, listInstance: 0 };
+  const ctx: Ctx = { cite: citeNumbers(m), plainLists: false, listInstance: 0, P: phrases(m.lang) };
   const footerLine = m.brand?.footer ? `${m.brand.footer} · ` : "";
   const document = new Document({
     creator: "Forensicator Report Studio", title: m.title, subject: m.caseLabel, description: revisionLabel(m),
@@ -288,7 +291,7 @@ export async function reportDocx(m: ExportModel, letterhead?: Buffer | null): Pr
         first: new Header({ children: [] }),
         default: new Header({ children: [new Paragraph({
           tabStops: [{ type: TabStopType.RIGHT, position: 9906 }],
-          children: [new TextRun({ text: m.title, size: 16, color: MUTED }), new TextRun({ text: `\t${draft ? "DRAFT" : m.caseLabel}`, size: 16, color: draft ? RED : MUTED })],
+          children: [new TextRun({ text: m.title, size: 16, color: MUTED }), new TextRun({ text: `\t${draft ? ctx.P.out.draft : m.caseLabel}`, size: 16, color: draft ? RED : MUTED })],
         })] }),
       },
       footers: {
@@ -296,7 +299,7 @@ export async function reportDocx(m: ExportModel, letterhead?: Buffer | null): Pr
         default: new Footer({ children: [new Paragraph({
           tabStops: [{ type: TabStopType.RIGHT, position: 9906 }],
           children: [
-            new TextRun({ text: `${footerLine}${m.caseLabel} · ${revisionLabel(m)} · Confidential`, size: 14, color: MUTED }),
+            new TextRun({ text: `${footerLine}${m.caseLabel} · ${revisionLabel(m)} · ${ctx.P.out.confidential}`, size: 14, color: MUTED }),
             new TextRun({ children: ["\t", PageNumber.CURRENT, " / ", PageNumber.TOTAL_PAGES], size: 14, color: MUTED }),
           ],
         })] }),

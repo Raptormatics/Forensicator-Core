@@ -16,13 +16,13 @@ export type JNode = { type: string; attrs?: Record<string, unknown>; content?: J
 export type CitationKind = "evidence" | "finding" | "timeline" | "ioc" | "analysis";
 export type CitationAttrs = { kind: CitationKind; id: string; label: string; detail?: string | null; href?: string | null };
 
-export type LiveKind = "findings" | "findingSummary" | "timeline" | "iocs" | "evidence" | "analyses";
+export type LiveKind = "findings" | "findingSummary" | "timeline" | "iocs" | "evidence" | "analyses" | "custody";
 export type LiveRow = { cells: string[]; ref?: { kind: CitationKind; id: string } };
 export type LiveAttrs = { kind: LiveKind; params: Record<string, unknown>; title: string; columns: string[]; rows: LiveRow[]; total: number; refreshedAt: string };
 
 export const LIVE_TITLES: Record<LiveKind, string> = {
   findings: "Findings", findingSummary: "Findings by analysis and severity", timeline: "Timeline",
-  iocs: "Indicators of compromise", evidence: "Evidence register", analyses: "Analyses",
+  iocs: "Indicators of compromise", evidence: "Evidence register", analyses: "Analyses", custody: "Chain of custody",
 };
 
 // ── Builders ─────────────────────────────────────────────────────────────────

@@ -6,13 +6,14 @@
 import type { CitationAttrs, JNode, LiveAttrs, Mark } from "./doc";
 import { citeKey, citeNumbers, revisionLabel, type ExportModel } from "./export-model";
 import { stripMarks } from "./mask";
+import { phrases, type Phrases } from "./i18n";
 
 /** Characters Markdown would read as formatting. */
 const esc = (s: string) => stripMarks(s).replace(/([\\`*_[\]<>|#~])/g, "\\$1");
 const cell = (s: string) => esc(s).replace(/\r?\n/g, "<br>") || " ";
 const safeHref = (h: unknown) => (typeof h === "string" && /^(https?:|mailto:)/i.test(h) ? stripMarks(h).replace(/[()\s]/g, encodeURIComponent) : null);
 
-type Ctx = { cite: Map<string, number> };
+type Ctx = { cite: Map<string, number>; P: Phrases };
 
 function inline(nodes: JNode[] | undefined, ctx: Ctx): string {
   return (nodes ?? []).map((n) => {
@@ -46,10 +47,10 @@ function pipeTable(head: string[], rows: string[][]): string {
   return [`| ${pad(head).join(" | ")} |`, `| ${Array(cols).fill("---").join(" | ")} |`, ...rows.map((r) => `| ${pad(r).join(" | ")} |`)].join("\n");
 }
 
-function liveTable(a: LiveAttrs): string {
-  const note = a.total > a.rows.length ? `Showing ${a.rows.length} of ${a.total}. ` : "";
-  const t = a.rows.length ? pipeTable(a.columns.map(cell), a.rows.map((r) => a.columns.map((_, i) => cell(r.cells[i] ?? "")))) : "*None.*";
-  return `**${esc(a.title)}**\n\n${t}\n\n*${note}Data as of ${a.refreshedAt.replace("T", " ").slice(0, 16)} UTC.*`;
+function liveTable(a: LiveAttrs, P: Phrases): string {
+  const note = a.total > a.rows.length ? P.out.showing(a.rows.length, a.total) : "";
+  const t = a.rows.length ? pipeTable(a.columns.map(cell), a.rows.map((r) => a.columns.map((_, i) => cell(r.cells[i] ?? "")))) : `*${P.out.none}*`;
+  return `**${esc(a.title)}**\n\n${t}\n\n*${note}${P.out.dataAsOf(a.refreshedAt.replace("T", " ").slice(0, 16))}*`;
 }
 
 function list(n: JNode, ctx: Ctx, depth: number): string {
@@ -76,34 +77,35 @@ function block(n: JNode, ctx: Ctx, depth = 0): string {
     case "codeBlock": return "```\n" + stripMarks((n.content ?? []).map((c) => c.text ?? "").join("")).replace(/```/g, "'''") + "\n```";
     case "horizontalRule": return "---";
     case "pageBreak": return "";
-    case "image": return "*(image not included in Markdown)*";
+    case "image": return ctx.P.out.imageNotInMarkdown;
     case "table": {
       const rows = (n.content ?? []).map((r) => (r.content ?? []).map((c) => cell((c.content ?? []).map((x) => (x.type === "paragraph" ? inline(x.content, ctx) : "")).join(" "))));
       const hasHead = (n.content?.[0]?.content ?? []).every((c) => c.type === "tableHeader");
       // A table without a header row: GFM needs one, so an empty header.
       return hasHead && rows.length ? pipeTable(rows[0], rows.slice(1)) : pipeTable(rows[0]?.map(() => " ") ?? [], rows);
     }
-    case "liveBlock": return liveTable(n.attrs as unknown as LiveAttrs);
+    case "liveBlock": return liveTable(n.attrs as unknown as LiveAttrs, ctx.P);
     default: return (n.content ?? []).map((c) => block(c, ctx, depth)).join("\n\n");
   }
 }
 
 export function reportMarkdown(m: ExportModel): string {
-  const ctx: Ctx = { cite: citeNumbers(m) };
+  const P = phrases(m.lang);
+  const ctx: Ctx = { cite: citeNumbers(m), P };
   const draft = m.status !== "final";
   const out: string[] = [
     `# ${esc(m.title)}`,
-    `${esc(m.caseLabel)} · Prepared by ${esc(m.author)} · ${m.date} · ${revisionLabel(m)}${draft ? " · **DRAFT — not for distribution**" : ""}`,
+    `${esc(m.caseLabel)} · ${esc(P.out.preparedBy(m.author))} · ${m.date} · ${revisionLabel(m)}${draft ? ` · **${P.out.draftBanner}**` : ""}`,
     ...(m.doc.content ?? []).map((n) => block(n, ctx)).filter((s) => s.trim() !== ""),
   ];
   if (m.cited.length) {
-    out.push("## Evidence cited");
+    out.push(`## ${P.out.evidenceCited}`);
     m.cited.forEach((c, i) => {
       const extra = m.citedDetail.get(citeKey(c));
       const lines = extra?.lines ?? (c.detail ? [c.detail] : []);
-      out.push(`<a id="cite-${i + 1}"></a>**[${i + 1}] ${esc(extra?.title ?? c.label)}** (${c.kind})${lines.map((l) => `  \n\`${stripMarks(l).replace(/`/g, "'")}\``).join("")}`);
+      out.push(`<a id="cite-${i + 1}"></a>**[${i + 1}] ${esc(extra?.title ?? c.label)}** (${P.citationKind[c.kind] ?? c.kind})${lines.map((l) => `  \n\`${stripMarks(l).replace(/`/g, "'")}\``).join("")}`);
     });
   }
-  out.push(`---\n*${m.brand?.footer ? `${esc(m.brand.footer)} · ` : ""}${esc(m.caseLabel)} · ${revisionLabel(m)} · Confidential*`);
+  out.push(`---\n*${m.brand?.footer ? `${esc(m.brand.footer)} · ` : ""}${esc(m.caseLabel)} · ${revisionLabel(m)} · ${P.out.confidential}*`);
   return out.join("\n\n") + "\n";
 }

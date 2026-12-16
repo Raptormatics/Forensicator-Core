@@ -10,6 +10,7 @@ const pdfMake = require("pdfmake");
 import type { Content, TDocumentDefinitions, ContentText } from "pdfmake/interfaces";
 import type { CitationAttrs, JNode, LiveAttrs, Mark } from "./doc";
 import { citeKey, citeNumbers, revisionLabel, type ExportModel } from "./export-model";
+import { phrases, type Phrases } from "./i18n";
 
 const pdfmakeDir = path.join(process.cwd(), "node_modules/pdfmake");
 pdfMake.setFonts({
@@ -26,7 +27,7 @@ pdfMake.setUrlAccessPolicy(() => false); // images in reports are data: URLs; no
 const ACCENT = "#0f766e";
 const MUTED = "#6b7280";
 
-type Ctx = { cite: Map<string, number> };
+type Ctx = { cite: Map<string, number>; P: Phrases };
 
 function inline(nodes: JNode[] | undefined, ctx: Ctx): ContentText[] {
   const out: ContentText[] = [];
@@ -57,9 +58,9 @@ function inline(nodes: JNode[] | undefined, ctx: Ctx): ContentText[] {
  *  anywhere, so ordinary words still wrap whole. No characters are added, so copied text is exact. */
 const longToken = (t: string) => /\S{31,}/.test(t);
 
-function liveTable(a: LiveAttrs): Content[] {
+function liveTable(a: LiveAttrs, P: Phrases): Content[] {
   const rows = a.rows.map((r) => r.cells.map((c) => ({ text: c, fontSize: 8, ...(longToken(c) ? { wordBreak: "break-all" } : {}) }) as ContentText));  // wordBreak: pdfmake 0.3, not in @types
-  const note = a.total > a.rows.length ? `Showing ${a.rows.length} of ${a.total}. ` : "";
+  const note = a.total > a.rows.length ? P.out.showing(a.rows.length, a.total) : "";
   // All-"auto" columns overflow the page on unbreakable text (a SHA-256): the column with the
   // longest text takes the remaining width instead, and the others size to their content.
   const longest = a.columns.map((c, i) => Math.max(c.length, ...a.rows.map((r) => (r.cells[i] ?? "").length)));
@@ -72,8 +73,8 @@ function liveTable(a: LiveAttrs): Content[] {
           table: { headerRows: 1, widths, dontBreakRows: true, body: [a.columns.map((c) => ({ text: c, bold: true, fontSize: 8, fillColor: "#f3f4f6" })), ...rows] },
           layout: "lightHorizontalLines", margin: [0, 0, 0, 2],
         }
-      : { text: "None.", italics: true, color: MUTED, fontSize: 9 },
-    { text: `${note}Data as of ${a.refreshedAt.replace("T", " ").slice(0, 16)} UTC.`, fontSize: 7, color: MUTED, margin: [0, 0, 0, 8] },
+      : { text: P.out.none, italics: true, color: MUTED, fontSize: 9 },
+    { text: `${note}${P.out.dataAsOf(a.refreshedAt.replace("T", " ").slice(0, 16))}`, fontSize: 7, color: MUTED, margin: [0, 0, 0, 8] },
   ];
 }
 
@@ -102,7 +103,7 @@ function block(n: JNode, ctx: Ctx): Content[] {
       const src = String(n.attrs?.src ?? "");
       // pdfmake reads PNG and JPEG only; anything else would fail the whole export.
       if (/^data:image\/(png|jpe?g);base64,/i.test(src)) return [{ image: src, fit: [515, 400], margin: [0, 0, 0, 6] }];
-      return src ? [{ text: "[image: only PNG and JPEG images are exported]", italics: true, color: MUTED, fontSize: 9 }] : [];
+      return src ? [{ text: ctx.P.out.imageNotExported, italics: true, color: MUTED, fontSize: 9 }] : [];
     }
     case "table": {
       const body = (n.content ?? []).map((row) => (row.content ?? []).map((cell) => ({
@@ -113,7 +114,7 @@ function block(n: JNode, ctx: Ctx): Content[] {
       return [{ table: { widths: Array(cols).fill("*"), body }, layout: "lightHorizontalLines", margin: [0, 0, 0, 8] }];
     }
     case "liveBlock":
-      return liveTable(n.attrs as unknown as LiveAttrs);
+      return liveTable(n.attrs as unknown as LiveAttrs, ctx.P);
     default:
       return (n.content ?? []).flatMap((c) => block(c, ctx));
   }
@@ -121,20 +122,21 @@ function block(n: JNode, ctx: Ctx): Content[] {
 
 export async function reportPdf(input: ExportModel): Promise<Buffer> {
   const cited = input.cited;
-  const ctx: Ctx = { cite: citeNumbers(input) };
+  const P = phrases(input.lang);
+  const ctx: Ctx = { cite: citeNumbers(input), P };
   const logo = input.brand?.logo ? `data:image/${input.brand.logo.type === "jpg" ? "jpeg" : "png"};base64,${input.brand.logo.data.toString("base64")}` : null;
   const footerLine = input.brand?.footer ? `${input.brand.footer} · ` : "";
   const draft = input.status !== "final";
   const body = (input.doc.content ?? []).flatMap((n) => block(n, ctx));
   const appendix: Content[] = cited.length
     ? [
-        { text: "Evidence cited", style: "h2", pageBreak: "before", tocItem: true },
+        { text: P.out.evidenceCited, style: "h2", pageBreak: "before", tocItem: true },
         ...cited.map((c: CitationAttrs, i) => {
           const extra = input.citedDetail.get(citeKey(c));
           return {
             id: `cite-${i + 1}`, margin: [0, 0, 0, 6],
             stack: [
-              { text: [{ text: `[${i + 1}] `, color: ACCENT, bold: true }, { text: extra?.title ?? c.label, bold: true }, { text: `  (${c.kind})`, color: MUTED, fontSize: 8 }] },
+              { text: [{ text: `[${i + 1}] `, color: ACCENT, bold: true }, { text: extra?.title ?? c.label, bold: true }, { text: `  (${P.citationKind[c.kind] ?? c.kind})`, color: MUTED, fontSize: 8 }] },
               ...(extra?.lines ?? (c.detail ? [c.detail] : [])).map((l) => ({ text: l, fontSize: 8, color: "#374151" })),
             ],
           } as Content;
@@ -146,10 +148,10 @@ export async function reportPdf(input: ExportModel): Promise<Buffer> {
     pageSize: "A4",
     pageMargins: [40, 54, 40, 50],
     info: { title: input.title, author: input.author, subject: input.caseLabel, creator: "Forensicator Report Studio" },
-    header: (page) => (page === 1 ? null : { columns: [{ text: input.title, fontSize: 8, color: MUTED }, { text: draft ? "DRAFT" : input.caseLabel, fontSize: 8, color: draft ? "#b91c1c" : MUTED, alignment: "right" }], margin: [40, 24, 40, 0] }),
+    header: (page) => (page === 1 ? null : { columns: [{ text: input.title, fontSize: 8, color: MUTED }, { text: draft ? P.out.draft : input.caseLabel, fontSize: 8, color: draft ? "#b91c1c" : MUTED, alignment: "right" }], margin: [40, 24, 40, 0] }),
     footer: (page, pages) => ({
       columns: [
-        { text: `${footerLine}${input.caseLabel} · ${revisionLabel(input)} · Confidential`, fontSize: 7, color: MUTED },
+        { text: `${footerLine}${input.caseLabel} · ${revisionLabel(input)} · ${P.out.confidential}`, fontSize: 7, color: MUTED },
         { text: `${page} / ${pages}`, fontSize: 7, color: MUTED, alignment: "right" },
       ],
       margin: [40, 16, 40, 0],
@@ -158,11 +160,11 @@ export async function reportPdf(input: ExportModel): Promise<Buffer> {
       ...(logo ? [{ image: logo, fit: [180, 60], margin: [0, 0, 0, 0] }] : []),
       { text: input.caseLabel, color: ACCENT, fontSize: 10, margin: [0, logo ? 80 : 140, 0, 8] },
       { text: input.title, fontSize: 24, bold: true, margin: [0, 0, 0, 16] },
-      { text: `Prepared by ${input.author}`, color: MUTED },
+      { text: P.out.preparedBy(input.author), color: MUTED },
       { text: input.date, color: MUTED, margin: [0, 0, 0, 24] },
-      ...(draft ? [{ text: "DRAFT — not for distribution", color: "#b91c1c", bold: true }] : []),
+      ...(draft ? [{ text: P.out.draftBanner, color: "#b91c1c", bold: true }] : []),
       { text: "", pageBreak: "after" },
-      { toc: { title: { text: "Contents", style: "h2" } } },
+      { toc: { title: { text: P.out.contents, style: "h2" } } },
       { text: "", pageBreak: "after" },
       ...body,
       ...appendix,
