@@ -39,7 +39,7 @@ export default function DiskAnalysisPage() {
           <div>
             <div className="flex items-center gap-2 text-sm text-teal-200"><HardDrive className="h-4 w-4" /> Forensicator</div>
             <h1 className="mt-3 text-3xl font-semibold tracking-normal text-zinc-50">Disk Analysis</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">Disk images in your cases&apos; Evidence Stores: E01, raw, VMDK, VHD/VHDX and QCOW2. Explore their file systems and shadow copies, verify them against their stored hash, and analyse Windows images into Host Artifacts and Log Analysis.</p>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">Disk images in your cases&apos; Evidence Stores: E01, raw, VMDK, VHD/VHDX and QCOW2. Verify them against their stored hash, unlock BitLocker and LUKS volumes, explore their file systems, shadow copies and deleted files, and analyse Windows, Linux and macOS installations into Host Artifacts and Log Analysis.</p>
           </div>
           <Link href="/disk-analysis/add" className="flex items-center gap-2 self-start rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-teal-500 lg:self-auto"><Plus className="h-4 w-4" /> Add Image</Link>
         </div>
