@@ -1,6 +1,6 @@
 # Report Studio
 
-Status: decided (2026-12-16), R1 in progress. Follows the Evidence Store
+Status: decided (2026-12-16); R1 and R2 built, R3 next. Follows the Evidence Store
 (`evidence-store-and-disk-images.md`), whose items reports will cite.
 
 ## 1. Why
@@ -164,3 +164,19 @@ Plain id columns, as the Evidence Store, so `shared-models.prisma` (overlay) is 
 4. **AI drafting:** yes (R4), optional, off without AI configured.
 5. **Existing generated reports:** become built-in studio templates (Executive summary,
    Technical report); the old generator is retired. Reports generated before stay downloadable.
+
+## 12. Notes from building R1–R2
+
+- **Word's table of contents** is written as a plain TOC field, not the `docx` library's
+  TableOfContents: its content-control wrapper makes Word 16 crash when a document is closed
+  after "Save as PDF" (found by converting exports through Word). Word fills the field in when
+  the document opens.
+- **Letterheads** are poured in with `docx`'s patchDocument; placeholders split across runs
+  (as Word writes them after editing) are filled in. Lists are typed bullets and numbers in
+  letterhead exports, since the letterhead's numbering definitions can't be relied on.
+- **Masking** runs on the export model, so every format is masked alike; the preview's token
+  binds the user, the exact content and the rules, for an hour. Text split by formatting is not
+  matched: the preview, with every replacement highlighted, is the check.
+- **Evidence register:** files extracted from an image are one summary row per image by default
+  (`includeDerived` lists them all).
+

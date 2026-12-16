@@ -1,7 +1,8 @@
 "use client";
 /**
  * The Report Studio editor: TipTap with Forensicator's nodes, a toolbar, the panel to cite
- * and insert case data, autosave into the working copy, revisions, and PDF export.
+ * and insert case data, autosave into the working copy, revisions, and export (PDF, Word, HTML,
+ * Markdown, with masking).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -14,6 +15,7 @@ import {
   Loader2, Minus, Quote, Redo2, Save, Scissors, Strikethrough, Table2, Underline, Undo2, X,
 } from "lucide-react";
 import { Citation, LiveBlock, PageBreak, type LiveRefresher } from "./extensions";
+import { ExportDialog } from "./export-dialog";
 import { LIVE_TITLES, type CitationAttrs, type JNode, type LiveAttrs, type LiveKind } from "@/lib/report-studio/doc";
 import styles from "./report-editor.module.css";
 
@@ -44,10 +46,14 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
   const [showScope, setShowScope] = useState(false);
   const [panel, setPanel] = useState<"insert" | "revisions" | null>("insert");
   const [viewing, setViewing] = useState<{ number: number; content: JNode } | null>(null);
+  const [exporting, setExporting] = useState(false);
   const base = useRef(0);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scheduleRef = useRef<() => void>(() => {});
+  // The document as the editor holds it right after loading: TipTap fills in default attributes
+  // (table cells' colspan, …), which is not an edit. Compared until the first real change only.
+  const baseline = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/reports/studio/${reportId}`);
@@ -73,7 +79,13 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     editable: false,
     immediatelyRender: false,
     // The editor keeps the callbacks it was created with: go through a ref to the latest one.
-    onUpdate: () => { dirty.current = true; setStatus("Unsaved changes"); scheduleRef.current(); },
+    onUpdate: ({ editor: ed }) => {
+      if (baseline.current !== null) {
+        if (JSON.stringify(ed.getJSON()) === baseline.current) return;
+        baseline.current = null;
+      }
+      dirty.current = true; setStatus("Unsaved changes"); scheduleRef.current();
+    },
   }, [exts]);
 
   // Load the content once both the report and the editor exist.
@@ -82,6 +94,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     if (!editor || !data || loadedFor.current === `${data.report.id}:${base.current}`) return;
     loadedFor.current = `${data.report.id}:${base.current}`;
     editor.commands.setContent((data.content as object) ?? { type: "doc", content: [] }, { emitUpdate: false });
+    baseline.current = JSON.stringify(editor.getJSON());
     editor.setEditable(!data.readOnly && !conflict);
     setStatus(data.fromWorking ? `Unsaved edits from ${data.report.workingBy ?? "someone"} restored (autosaved ${data.report.workingAt ? new Date(data.report.workingAt).toLocaleString() : ""})` : `Revision ${data.report.latestRevision}`);
   }, [editor, data, conflict]);
@@ -123,11 +136,8 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
     if (fresh) loadedFor.current = `${fresh.report.id}:${base.current}`;
   }
 
-  async function exportPdf() {
+  async function saveBeforeExport() {
     if (dirty.current) await autosave();
-    setStatus("Building the PDF…");
-    window.location.href = `/api/reports/studio/${reportId}/export?format=pdf`;
-    setTimeout(() => setStatus(""), 4000);
   }
 
   async function openRevision(n: number) {
@@ -158,7 +168,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
         <div className="flex items-center gap-2">
           <button onClick={() => setPanel(panel === "revisions" ? null : "revisions")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><History className="h-3.5 w-3.5" /> Revisions ({data.revisions.length})</button>
           {!ro && <button onClick={() => setPanel(panel === "insert" ? null : "insert")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Link2 className="h-3.5 w-3.5" /> Insert from the case</button>}
-          <button onClick={exportPdf} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Download className="h-3.5 w-3.5" /> PDF</button>
+          <button onClick={() => setExporting(true)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Download className="h-3.5 w-3.5" /> Export</button>
           {!ro && <button onClick={saveRevision} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500"><Save className="h-3.5 w-3.5" /> Save revision</button>}
         </div>
       </div>
@@ -201,6 +211,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
           </aside>
         )}
       </div>
+      {exporting && <ExportDialog reportId={reportId} caseId={caseId} revisions={data.revisions.map((r) => r.number)} beforeExport={saveBeforeExport} onClose={() => setExporting(false)} />}
       {viewing && <RevisionViewer viewing={viewing} canRestore={!ro && viewing.number !== data.report.latestRevision} onRestore={restore} onClose={() => setViewing(null)} />}
     </div>
   );

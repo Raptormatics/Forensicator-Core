@@ -28,6 +28,7 @@ model CaseReport {
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
   revisions CaseReportRevision[]
+  exports   CaseReportExport[]
 
   @@index([caseId])
   @@map("case_reports")
@@ -47,4 +48,46 @@ model CaseReportRevision {
 
   @@unique([reportId, number])
   @@map("case_report_revisions")
+}
+
+/// A masking rule applied at export only: the stored report is never changed. Saved for one case
+/// (caseId set) or for the whole organization (caseId null).
+model ReportMaskRule {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  caseId         String?  @map("case_id") @db.Uuid
+  /// The text (literal) or pattern (regex) to replace.
+  find           String
+  replace        String
+  /// literal | regex
+  kind           String   @default("literal")
+  caseSensitive  Boolean  @default(false) @map("case_sensitive")
+  createdById    String   @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([caseId])
+  @@index([organizationId])
+  @@map("report_mask_rules")
+}
+
+/// A record of every export: what was exported, in which format, masked how, and its hash.
+model CaseReportExport {
+  id             String     @id @default(uuid()) @db.Uuid
+  reportId       String     @map("report_id") @db.Uuid
+  report         CaseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  /// The revision exported, or the working copy based on it (fromWorking).
+  revision       Int
+  fromWorking    Boolean    @default(false) @map("from_working")
+  /// pdf | docx | html | md
+  format         String
+  /// { rules: [{ find, replace, kind, caseSensitive, scope }], counts: { ruleId: n } } when masked.
+  masked         Json?
+  letterheadId   String?    @map("letterhead_id") @db.Uuid
+  sha256         String
+  sizeBytes      Int        @map("size_bytes")
+  createdById    String     @map("created_by_id") @db.Uuid
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  @@index([reportId])
+  @@map("case_report_exports")
 }

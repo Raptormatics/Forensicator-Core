@@ -8,7 +8,8 @@ import path from "path";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const pdfMake = require("pdfmake");
 import type { Content, TDocumentDefinitions, ContentText } from "pdfmake/interfaces";
-import { citationsOf, type CitationAttrs, type JNode, type LiveAttrs, type Mark } from "./doc";
+import type { CitationAttrs, JNode, LiveAttrs, Mark } from "./doc";
+import { citeKey, citeNumbers, revisionLabel, type ExportModel } from "./export-model";
 
 const pdfmakeDir = path.join(process.cwd(), "node_modules/pdfmake");
 pdfMake.setFonts({
@@ -24,18 +25,6 @@ pdfMake.setUrlAccessPolicy(() => false); // images in reports are data: URLs; no
 
 const ACCENT = "#0f766e";
 const MUTED = "#6b7280";
-
-export type CitedDetail = { title: string; lines: string[] };
-export type PdfInput = {
-  doc: JNode;
-  title: string;
-  caseLabel: string;
-  author: string;
-  status: "draft" | "final" | string;
-  revision: number;
-  /** Extra appendix detail per citation key ("evidence:<id>"): hashes, custody, where from. */
-  cited?: Map<string, CitedDetail>;
-};
 
 type Ctx = { cite: Map<string, number> };
 
@@ -128,16 +117,18 @@ function block(n: JNode, ctx: Ctx): Content[] {
   }
 }
 
-export async function reportPdf(input: PdfInput): Promise<Buffer> {
-  const cited = citationsOf(input.doc);
-  const ctx: Ctx = { cite: new Map(cited.map((c, i) => [`${c.kind}:${c.id}`, i + 1])) };
+export async function reportPdf(input: ExportModel): Promise<Buffer> {
+  const cited = input.cited;
+  const ctx: Ctx = { cite: citeNumbers(input) };
+  const logo = input.brand?.logo ? `data:image/${input.brand.logo.type === "jpg" ? "jpeg" : "png"};base64,${input.brand.logo.data.toString("base64")}` : null;
+  const footerLine = input.brand?.footer ? `${input.brand.footer} · ` : "";
   const draft = input.status !== "final";
   const body = (input.doc.content ?? []).flatMap((n) => block(n, ctx));
   const appendix: Content[] = cited.length
     ? [
         { text: "Evidence cited", style: "h2", pageBreak: "before", tocItem: true },
         ...cited.map((c: CitationAttrs, i) => {
-          const extra = input.cited?.get(`${c.kind}:${c.id}`);
+          const extra = input.citedDetail.get(citeKey(c));
           return {
             id: `cite-${i + 1}`, margin: [0, 0, 0, 6],
             stack: [
@@ -156,16 +147,17 @@ export async function reportPdf(input: PdfInput): Promise<Buffer> {
     header: (page) => (page === 1 ? null : { columns: [{ text: input.title, fontSize: 8, color: MUTED }, { text: draft ? "DRAFT" : input.caseLabel, fontSize: 8, color: draft ? "#b91c1c" : MUTED, alignment: "right" }], margin: [40, 24, 40, 0] }),
     footer: (page, pages) => ({
       columns: [
-        { text: `${input.caseLabel} · ${draft ? `Draft, revision ${input.revision}` : `Final, revision ${input.revision}`} · Confidential`, fontSize: 7, color: MUTED },
+        { text: `${footerLine}${input.caseLabel} · ${revisionLabel(input)} · Confidential`, fontSize: 7, color: MUTED },
         { text: `${page} / ${pages}`, fontSize: 7, color: MUTED, alignment: "right" },
       ],
       margin: [40, 16, 40, 0],
     }),
     content: [
-      { text: input.caseLabel, color: ACCENT, fontSize: 10, margin: [0, 140, 0, 8] },
+      ...(logo ? [{ image: logo, fit: [180, 60], margin: [0, 0, 0, 0] }] : []),
+      { text: input.caseLabel, color: ACCENT, fontSize: 10, margin: [0, logo ? 80 : 140, 0, 8] },
       { text: input.title, fontSize: 24, bold: true, margin: [0, 0, 0, 16] },
       { text: `Prepared by ${input.author}`, color: MUTED },
-      { text: new Date().toISOString().slice(0, 10), color: MUTED, margin: [0, 0, 0, 24] },
+      { text: input.date, color: MUTED, margin: [0, 0, 0, 24] },
       ...(draft ? [{ text: "DRAFT — not for distribution", color: "#b91c1c", bold: true }] : []),
       { text: "", pageBreak: "after" },
       { toc: { title: { text: "Contents", style: "h2" } } },

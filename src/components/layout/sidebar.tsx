@@ -137,6 +137,7 @@ const NAV: NavItem[] = [
       { label: "Reports",      href: "/reports" },
       { label: "New Report",   href: "/reports/new" },
       { label: "Templates",    href: "/reports/templates" },
+      { label: "Masking Rules", href: "/reports/masking" },
       { label: "Data Exports", href: "/reports/exports" },
     ],
   },

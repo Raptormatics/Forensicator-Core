@@ -1,58 +1,74 @@
-/** GET /api/reports/studio/[reportId]/export?format=pdf&revision=<n>|working
- *  The report as PDF (Word comes in R2). Default: what the editor has open (the working copy
- *  when current, else the latest revision). Cited evidence items get their hashes, location
- *  and custody summary in the "Evidence cited" appendix. */
+/** GET /api/reports/studio/[reportId]/export?format=pdf|docx|html|md&revision=<n>|working
+ *    &letterhead=<id>|default|none  (Enterprise; default when not given)
+ *    &rules=<id>,<id>&token=<preview token>  (masking: the token from the masked preview)
+ *
+ *  The report in one format. Default: what the editor has open (the working copy when current,
+ *  else the latest revision). A masked export is refused without the token of a preview of the
+ *  same content and rules by the same user. Every export is recorded with its SHA-256. */
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { currentContent, loadReport } from "@/lib/report-studio/access";
-import { citationsOf, type JNode } from "@/lib/report-studio/doc";
-import { reportPdf, type CitedDetail } from "@/lib/report-studio/pdf";
+import { loadReport } from "@/lib/report-studio/access";
+import { EXPORT_FORMATS, exportFileName, loadExportModel, previewTokenValid, type ExportFormat } from "@/lib/report-studio/export-model";
+import { maskModel } from "@/lib/report-studio/mask";
+import { pickRules, render } from "@/lib/report-studio/export-run";
+import { loadLetterhead } from "@/lib/report-studio/letterhead";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ reportId: string }> };
 
-const fmtBytes = (n: bigint) => { let v = Number(n); const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return `${v.toFixed(i ? 1 : 0)} ${u[i]}`; };
-
 export async function GET(req: NextRequest, props: Params) {
   const { reportId } = await props.params;
   const l = await loadReport(req, reportId);
   if (l instanceof NextResponse) return l;
   const sp = req.nextUrl.searchParams;
-  if ((sp.get("format") ?? "pdf") !== "pdf") return NextResponse.json({ error: "Only PDF export so far." }, { status: 400 });
-  let content: unknown; let revision = l.report.latestRevision;
-  const want = sp.get("revision");
-  if (want && want !== "working") {
-    const rev = await prisma.caseReportRevision.findUnique({ where: { reportId_number: { reportId, number: Number(want) || 0 } } });
-    if (!rev) return NextResponse.json({ error: "Revision not found" }, { status: 404 });
-    content = rev.content; revision = rev.number;
-  } else {
-    content = (await currentContent(l.report)).content;
+  const format = (sp.get("format") ?? "pdf") as ExportFormat;
+  if (!(format in EXPORT_FORMATS)) return NextResponse.json({ error: "Export as pdf, docx, html or md." }, { status: 400 });
+
+  const model = await loadExportModel(l.report, l.kase, sp.get("revision"));
+  if ("error" in model) return NextResponse.json({ error: model.error }, { status: model.status });
+
+  const ruleIds = (sp.get("rules") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const rules = await pickRules(l.kase, ruleIds);
+  if (!rules) return NextResponse.json({ error: "A masking rule was not found: it may have been deleted. Preview again." }, { status: 409 });
+  if (rules.length && !previewTokenValid(sp.get("token"), { userId: l.who.actor.id, reportId, doc: model.doc, revision: model.revision, rules })) {
+    return NextResponse.json({ error: "Preview the masked report before exporting it: the report or the rules changed since the preview, or the preview is over an hour old." }, { status: 409 });
   }
-  const doc = content as JNode;
-  const cited = citationsOf(doc);
-  const evidenceIds = cited.filter((c) => c.kind === "evidence").map((c) => c.id);
-  const items = evidenceIds.length ? await prisma.evidenceItem.findMany({ where: { id: { in: evidenceIds } }, include: { location: { select: { name: true } } } }) : [];
-  const custody = evidenceIds.length ? await prisma.evidenceCustodyEvent.groupBy({ by: ["itemId"], where: { itemId: { in: evidenceIds } }, _count: true, _min: { at: true } }) : [];
-  const detail = new Map<string, CitedDetail>();
-  for (const it of items) {
-    const c = custody.find((x) => x.itemId === it.id);
-    detail.set(`evidence:${it.id}`, {
-      title: it.name,
-      lines: [
-        `${it.kind.replace(/_/g, " ")}, ${fmtBytes(it.sizeBytes)}${it.storage === "linked" ? `, linked from ${it.location?.name ?? "an evidence location"}: ${it.locationPath}` : ", held in the Evidence Store"}`,
-        `SHA-256 ${it.sha256 ?? "(not yet hashed)"}`, `SHA-1 ${it.sha1 ?? "—"}   MD5 ${it.md5 ?? "—"}`,
-        ...(it.expectedHash ? [`Expected hash ${it.expectedHash}: ${it.hashStatus === "verified" ? "matches" : "DOES NOT match"}`] : []),
-        `Chain of custody: ${c?._count ?? 0} recorded event(s) since ${c?._min.at ? c._min.at.toISOString().slice(0, 10) : "—"}`,
-      ],
-    });
-  }
-  const author = await prisma.user.findUnique({ where: { id: l.report.createdById }, select: { name: true, email: true } });
-  const caseLabel = `CASE-${String(l.kase.caseSeq).padStart(4, "0")}`;
-  const pdf = await reportPdf({ doc, title: l.report.title, caseLabel, author: author?.name || author?.email || "", status: l.report.status, revision, cited: detail });
-  const file = `${caseLabel} ${l.report.title}`.replace(/[^\w .-]+/g, "_").slice(0, 120) + ".pdf";
-  return new NextResponse(new Uint8Array(pdf), {
-    headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${file}"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+
+  const lh = sp.get("letterhead") ?? "default";
+  const letterhead = lh !== "none" ? await loadLetterhead(l.kase.organizationId, lh) : null;
+  if (lh !== "none" && lh !== "default" && !letterhead) return NextResponse.json({ error: "Letterhead not found" }, { status: 404 });
+  if (letterhead) model.brand = letterhead.brand;
+
+  const { model: out, counts } = maskModel(model, rules);
+  const file = await render(format, out, format === "docx" ? letterhead?.docx ?? null : null);
+  const sha256 = crypto.createHash("sha256").update(file).digest("hex");
+
+  await prisma.caseReportExport.create({
+    data: {
+      reportId, revision: model.revision, fromWorking: model.fromWorking, format, sha256, sizeBytes: file.length,
+      letterheadId: letterhead?.id ?? null, createdById: l.who.actor.id,
+      masked: rules.length ? { rules: rules.map((r) => ({ id: r.id, find: r.find, replace: r.replace, kind: r.kind, caseSensitive: r.caseSensitive, scope: r.scope })), counts } : undefined,
+    },
+  });
+  await prisma.auditLog.create({
+    data: {
+      actorId: l.who.actor.id, actorEmail: l.who.actor.email, actorIp: l.who.custody.ip, action: "report_exported",
+      resourceType: "case_report", resourceId: reportId, organizationId: l.kase.organizationId,
+      metadata: { caseId: l.kase.id, format, revision: model.revision, fromWorking: model.fromWorking, masked: rules.length > 0, letterhead: letterhead?.name ?? null, sha256 } as never,
+    },
+  });
+
+  return new NextResponse(new Uint8Array(file), {
+    headers: {
+      "Content-Type": EXPORT_FORMATS[format].type,
+      "Content-Disposition": `attachment; filename="${exportFileName(out, format)}"`,
+      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+      // An exported HTML file opened from here must not run anything.
+      ...(format === "html" ? { "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox" } : {}),
+      "X-Export-Sha256": sha256,
+    },
   });
 }
