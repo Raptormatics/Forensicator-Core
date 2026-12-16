@@ -14,13 +14,18 @@ export const runtime = "nodejs";
 
 const bodySchema = z.object({
   caseId: z.string().uuid(),
-  type:   z.enum(["executive", "technical"]),
-  format: z.enum(["pdf", "csv", "json", "zip"]),
+  // Only data exports: written reports (PDF) are made in the Report Studio.
+  type:   z.enum(["executive", "technical"]).default("technical"),
+  format: z.enum(["csv", "json", "zip"]),
 });
 
 export async function POST(request: NextRequest) {
   try {
-    const body = bodySchema.parse(await request.json());
+    const raw = await request.json();
+    if (raw?.format === "pdf") {
+      return NextResponse.json({ error: "retired", message: "PDF reports are now written in the Report Studio: open the case's Reports page." }, { status: 410 });
+    }
+    const body = bodySchema.parse(raw);
     const actor = await getUploadActor(request);
 
     const kase = await prisma.case.findUnique({ where: { id: body.caseId }, select: { id: true, organizationId: true } });

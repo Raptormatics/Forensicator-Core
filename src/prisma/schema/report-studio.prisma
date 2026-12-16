@@ -1,0 +1,50 @@
+// Report Studio: written reports per case, kept as immutable revisions. See
+// docs/design/report-studio.md. Case, user and organization ids are plain columns (as the
+// Evidence Store), so shared-models.prisma (replaced by the Enterprise overlay) is untouched.
+
+/// A written report for a case. A case can have several (interim, final, client, internal).
+model CaseReport {
+  id              String    @id @default(uuid()) @db.Uuid
+  caseId          String    @map("case_id") @db.Uuid
+  organizationId  String?   @map("organization_id") @db.Uuid
+  title           String
+  /// Built-in template id it started from (incident | forensic | executive | technical | blank).
+  template        String
+  language        String    @default("en")
+  /// draft | final (Enterprise adds review states)
+  status          String    @default("draft")
+  /// Number of the latest saved revision (0 = none yet).
+  latestRevision  Int       @default(0) @map("latest_revision")
+  finalRevision   Int?      @map("final_revision")
+  /// Autosaved edits not yet saved as a revision, based on revision workingBase.
+  workingContent  Json?     @map("working_content")
+  workingBase     Int?      @map("working_base")
+  workingById     String?   @map("working_by_id") @db.Uuid
+  workingAt       DateTime? @map("working_at")
+  /// "What is included and why" from building the first draft.
+  scope           Json?
+  createdById     String    @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  revisions CaseReportRevision[]
+
+  @@index([caseId])
+  @@map("case_reports")
+}
+
+/// An immutable saved state of a report: the editor's JSON document.
+model CaseReportRevision {
+  id          String     @id @default(uuid()) @db.Uuid
+  reportId    String     @map("report_id") @db.Uuid
+  report      CaseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  number      Int
+  content     Json
+  comment     String?
+  aiAssisted  Boolean    @default(false) @map("ai_assisted")
+  createdById String     @map("created_by_id") @db.Uuid
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  @@unique([reportId, number])
+  @@map("case_report_revisions")
+}

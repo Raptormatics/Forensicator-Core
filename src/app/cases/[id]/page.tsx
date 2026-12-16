@@ -11,6 +11,7 @@ import { CaseThreatIntelSection } from "@/components/cases/case-threat-intel-sec
 import { CaseKnownHashesSection } from "@/components/cases/case-known-hashes-section";
 import { CaseUploadTokensSection } from "@/components/cases/case-upload-tokens-section";
 import { CaseEvidenceSection } from "@/components/cases/case-evidence-section";
+import { CaseReportsSection } from "@/components/cases/case-reports-section";
 import { CaseClosureDialog, dispositionLabel } from "@/components/cases/case-closure-dialog";
 import { ArchiveButton, ArchivedPill } from "@/components/cases/archive-button";
 import { CaseEnterprisePanel } from "@/components/enterprise-slots/case-panel";
@@ -821,7 +822,12 @@ export default function CaseDetailPage() {
             <CaseEvidenceSection caseId={c.id} />
           </section>
 
-          {/* Reports */}
+          {/* Reports (Report Studio) */}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <CaseReportsSection caseId={c.id} />
+          </section>
+
+          {/* Case data export */}
           <ReportGenerator caseId={c.id} />
 
           {/* Threat Intel */}

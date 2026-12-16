@@ -1,0 +1,12 @@
+/** GET /api/reports/studio/templates — the built-in report templates. */
+import { NextRequest, NextResponse } from "next/server";
+import { evidenceActor } from "@/lib/evidence/access";
+import { TEMPLATES } from "@/lib/report-studio/templates";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(req: NextRequest) {
+  const who = await evidenceActor(req);
+  if (who instanceof NextResponse) return who;
+  return NextResponse.json({ templates: TEMPLATES.map((t) => ({ id: t.id, name: t.name, description: t.description, outline: t.outline })) });
+}

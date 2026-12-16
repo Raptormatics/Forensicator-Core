@@ -1,0 +1,40 @@
+/* The report "paper": light, like the PDF, inside the app's dark chrome. */
+.paper {
+  background: #ffffff;
+  color: #111827;
+  border-radius: 6px;
+  padding: 48px 56px;
+  min-height: 70vh;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.paper :global(.ProseMirror) { outline: none; }
+.paper :global(.ProseMirror h1) { font-size: 1.8em; font-weight: 700; margin: 0.4em 0 0.5em; }
+.paper :global(.ProseMirror h2) { font-size: 1.35em; font-weight: 700; color: #0f766e; margin: 1.2em 0 0.4em; }
+.paper :global(.ProseMirror h3) { font-size: 1.1em; font-weight: 700; margin: 1em 0 0.3em; }
+.paper :global(.ProseMirror p) { margin: 0 0 0.6em; }
+.paper :global(.ProseMirror p em:only-child) { color: #6b7280; }
+.paper :global(.ProseMirror ul) { list-style: disc; padding-left: 1.5em; margin: 0 0 0.6em; }
+.paper :global(.ProseMirror ol) { list-style: decimal; padding-left: 1.5em; margin: 0 0 0.6em; }
+.paper :global(.ProseMirror blockquote) { border-left: 3px solid #9ca3af; padding-left: 12px; color: #374151; margin: 0 0 0.6em; }
+.paper :global(.ProseMirror code) { background: #f3f4f6; padding: 0 3px; border-radius: 3px; font-size: 0.88em; }
+.paper :global(.ProseMirror pre) { background: #f3f4f6; padding: 8px 12px; border-radius: 4px; font-size: 0.85em; white-space: pre-wrap; }
+.paper :global(.ProseMirror a) { color: #0f766e; text-decoration: underline; }
+.paper :global(.ProseMirror hr) { border: 0; border-top: 1px solid #d1d5db; margin: 1em 0; }
+.paper :global(.ProseMirror img) { max-width: 100%; }
+.paper :global(.ProseMirror table) { border-collapse: collapse; width: 100%; margin: 0 0 0.8em; font-size: 0.85em; }
+.paper :global(.ProseMirror th), .paper :global(.ProseMirror td) { border: 1px solid #d1d5db; padding: 4px 6px; vertical-align: top; }
+.paper :global(.ProseMirror th) { background: #f3f4f6; font-weight: 600; text-align: left; }
+.paper :global(.ProseMirror .selectedCell) { background: #ccfbf1; }
+.paper :global(.ProseMirror-selectednode) { outline: 2px solid #14b8a6; }
+.paper :global(.rs-cite) { display: inline-block; border: 1px solid; border-radius: 4px; padding: 0 4px; font-size: 0.85em; font-weight: 600; background: #f9fafb; }
+.paper :global(.rs-live) { border: 1px dashed #94a3b8; border-radius: 6px; padding: 8px 10px; margin: 0 0 0.8em; background: #f8fafc; }
+.paper :global(.rs-live-head) { display: flex; align-items: center; gap: 10px; font-size: 0.85em; margin-bottom: 6px; }
+.paper :global(.rs-live-meta) { color: #6b7280; font-size: 0.9em; }
+.paper :global(.rs-live-actions) { margin-left: auto; display: flex; gap: 8px; color: #475569; }
+.paper :global(.rs-live-actions button:hover) { color: #0f766e; }
+.paper :global(.rs-live-body) { max-height: 380px; overflow: auto; }
+.paper :global(.rs-live-body table) { font-size: 0.78em; }
+.paper :global(.rs-live-empty) { color: #6b7280; font-style: italic; font-size: 0.85em; }
+.paper :global(.rs-page-break) { border-top: 2px dashed #cbd5e1; color: #94a3b8; font-size: 0.7em; text-align: center; margin: 1em 0; user-select: none; }

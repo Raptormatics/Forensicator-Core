@@ -1,10 +1,11 @@
 "use client";
+/** Case page panel: export the case's data (CSV/JSON/ZIP). Written reports, including what
+ *  the executive and technical PDFs were, are made in the Report Studio. */
 
 import { FileText, Loader2 } from "lucide-react";
 import { useState } from "react";
 
-type ReportFormat = "pdf" | "csv" | "json" | "zip";
-type ReportType   = "executive" | "technical";
+type ReportFormat = "csv" | "json" | "zip";
 
 type GeneratedReport = {
   id: string;
@@ -14,8 +15,7 @@ type GeneratedReport = {
 };
 
 export function ReportGenerator({ caseId }: { caseId: string }) {
-  const [type,   setType]   = useState<ReportType>("executive");
-  const [format, setFormat] = useState<ReportFormat>("pdf");
+  const [format, setFormat] = useState<ReportFormat>("zip");
   const [state,  setState]  = useState<"idle" | "queuing" | "polling" | "ready" | "error">("idle");
   const [report, setReport] = useState<GeneratedReport | null>(null);
   const [msg,    setMsg]    = useState<string | null>(null);
@@ -27,7 +27,7 @@ export function ReportGenerator({ caseId }: { caseId: string }) {
       const res = await fetch("/api/reports/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ caseId, type, format }),
+        body: JSON.stringify({ caseId, format }),
       });
       const json = await res.json();
       if (!res.ok) { setState("error"); setMsg(json.message ?? "Failed to queue report."); return; }
@@ -59,26 +59,14 @@ export function ReportGenerator({ caseId }: { caseId: string }) {
     <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400 flex items-center gap-1.5">
         <FileText className="h-3.5 w-3.5" />
-        Generate Report
+        Export case data
       </h3>
+      <p className="text-[11px] text-zinc-500">CSV of the evidence records, the whole case as JSON, or a ZIP of both. Written reports are in the Reports panel.</p>
 
       <div className="flex flex-wrap gap-2">
-        {/* Report type */}
-        <div className="flex rounded border border-zinc-700 overflow-hidden text-xs">
-          {(["executive", "technical"] as ReportType[]).map((t) => (
-            <button
-              key={t}
-              onClick={() => setType(t)}
-              className={`px-3 py-1.5 capitalize transition-colors ${type === t ? "bg-teal-700 text-white" : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800"}`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-
         {/* Format */}
         <div className="flex rounded border border-zinc-700 overflow-hidden text-xs">
-          {(["pdf", "csv", "json", "zip"] as ReportFormat[]).map((f) => (
+          {(["zip", "json", "csv"] as ReportFormat[]).map((f) => (
             <button
               key={f}
               onClick={() => setFormat(f)}
@@ -95,13 +83,13 @@ export function ReportGenerator({ caseId }: { caseId: string }) {
           className="inline-flex items-center gap-1.5 rounded bg-teal-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-500 disabled:opacity-50"
         >
           {(state === "queuing" || state === "polling") && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {state === "queuing" ? "Queuing…" : state === "polling" ? `Generating (${report?.status ?? "…"})` : "Generate"}
+          {state === "queuing" ? "Queuing…" : state === "polling" ? `Exporting (${report?.status ?? "…"})` : "Export"}
         </button>
       </div>
 
       {state === "ready" && report && (
         <div className="flex items-center gap-3 rounded bg-teal-900/30 border border-teal-700/30 px-3 py-2">
-          <span className="text-xs text-teal-300">Report ready.</span>
+          <span className="text-xs text-teal-300">Export ready.</span>
           <a
             href={`/api/reports/${report.id}/download`}
             className="rounded bg-teal-600 px-3 py-1 text-xs font-medium text-white hover:bg-teal-500"

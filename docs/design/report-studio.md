@@ -1,6 +1,6 @@
 # Report Studio
 
-Status: design, for decision (2026-12-16). Follows the Evidence Store
+Status: decided (2026-12-16), R1 in progress. Follows the Evidence Store
 (`evidence-store-and-disk-images.md`), whose items reports will cite.
 
 ## 1. Why
@@ -153,3 +153,14 @@ Plain id columns, as the Evidence Store, so `shared-models.prisma` (overlay) is 
 4. **AI drafting** in R4 as described (optional, off without AI configured), or leave AI out.
 5. **Existing generated reports** (executive/technical PDF): keep them as they are next to the
    studio, or turn them into built-in templates of the studio and retire the old generator.
+
+## 11. Decisions (2026-12-16)
+
+1. **Core, with Enterprise parts:** the studio is Core; the review/approval workflow (R3's
+   Request review / Approve / Return) and organisation letterheads (R2's .docx letterhead
+   templates) are Enterprise (overlay). Core keeps Draft → Final (finalise without approval).
+2. **Editor:** TipTap (MIT core and free extensions only).
+3. **Word export:** the `docx` library; no LibreOffice.
+4. **AI drafting:** yes (R4), optional, off without AI configured.
+5. **Existing generated reports:** become built-in studio templates (Executive summary,
+   Technical report); the old generator is retired. Reports generated before stay downloadable.

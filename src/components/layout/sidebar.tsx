@@ -30,7 +30,7 @@ import {
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { usePathname, useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // ── Nav tree ─────────────────────────────────────────────────────────────────
 //
@@ -129,7 +129,17 @@ const NAV: NavItem[] = [
       { label: "Rules",   href: "/host-artifacts/rules" },
     ],
   },
-  { kind: "link",  label: "Reports",         href: "/reports",         icon: FileText },
+  {
+    kind: "group",
+    label: "Reporting",
+    icon: FileText,
+    children: [
+      { label: "Reports",      href: "/reports" },
+      { label: "New Report",   href: "/reports/new" },
+      { label: "Templates",    href: "/reports/templates" },
+      { label: "Data Exports", href: "/reports/exports" },
+    ],
+  },
   {
     kind: "group",
     label: "Platform",
@@ -162,6 +172,12 @@ export function Sidebar() {
   const [open, setOpen] = useState(false);          // mobile drawer open
   const [query, setQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<string[]>(["Investigations"]);
+  // Opening a page opens its group (Reporting → New Report), without closing the others.
+  useEffect(() => {
+    const at = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+    const group = NAV.find((n) => n.kind === "group" && n.children.some((c) => at(c.href)));
+    if (group) setExpandedGroups((prev) => (prev.includes(group.label) ? prev : [...prev, group.label]));
+  }, [pathname]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Logs the audit entry while the session is still valid, then signs out
@@ -280,7 +296,9 @@ export function Sidebar() {
               {isExpanded && (
                 <div className="ml-4 mt-0.5 space-y-0.5 border-l border-zinc-800 pl-3">
                   {item.children.map((child) => {
-                    const childActive = isActive(child.href);
+                    // The most specific match wins: /reports/new lights New Report, not Reports too.
+                    const childActive = isActive(child.href) &&
+                      !item.children.some((o) => o.href.length > child.href.length && o.href.startsWith(`${child.href}/`) && isActive(o.href));
                     return (
                       <Link
                         key={child.href}
