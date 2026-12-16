@@ -162,10 +162,10 @@ export default function DiskExplorerPage() {
               <button disabled={!v.readable || !!v.apfsVolumes || v.fs === "lvm"} onClick={() => navigate(v.id, "/")} title={v.error ?? v.type ?? undefined}
                 className={`w-full text-left rounded px-2 py-1.5 text-xs ${volume === v.id && !deletedView ? "bg-zinc-800 text-zinc-100" : v.readable && v.fs !== "lvm" ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-500 cursor-default"}`}>
                 <div>{volumeName(v)}{v.os ? <span className="text-sky-400"> · {OS_LABEL[v.os]}</span> : null}</div>
-                <div className="text-[11px] text-zinc-500">{v.bitlocker ? `BitLocker (${v.bitlocker.locked ? "locked" : "unlocked"}) · ` : ""}{v.fs === "lvm" ? `LVM volume group${v.label ? ` ${v.label}` : ""}` : v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
+                <div className="text-[11px] text-zinc-500">{v.bitlocker ? `BitLocker (${v.bitlocker.locked ? "locked" : "unlocked"}) · ` : ""}{v.luks ? `LUKS${v.luks.version ?? ""} (${v.luks.locked ? "locked" : "unlocked"}) · ` : ""}{v.fs === "lvm" ? `LVM volume group${v.label ? ` ${v.label}` : ""}` : v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown"} · {formatBytes(v.size)}</div>
                 {v.error && <div className="text-[11px] text-amber-500">{v.error}</div>}
               </button>
-              {v.bitlocker?.locked && <Link href={`/disk-analysis/${itemId}`} className="ml-3 block px-2 text-[11px] text-teal-400 hover:text-teal-300">Unlock on the image page →</Link>}
+              {(v.bitlocker?.locked || v.luks?.locked) && <Link href={`/disk-analysis/${itemId}`} className="ml-3 block px-2 text-[11px] text-teal-400 hover:text-teal-300">Unlock on the image page →</Link>}
               {v.logicalVolumes?.map((l) => (
                 <button key={l.id} disabled={!l.readable} onClick={() => navigate(l.id, "/")} title={l.error ?? undefined}
                   className={`ml-3 w-[calc(100%-0.75rem)] text-left rounded px-2 py-1 text-xs ${volume === l.id && !deletedView ? "bg-zinc-800 text-zinc-100" : l.readable ? "text-zinc-300 hover:bg-zinc-900" : "text-zinc-600"}`}>

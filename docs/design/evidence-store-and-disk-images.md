@@ -487,3 +487,29 @@ one and will cite store items and image paths as evidence sources.
   APFS still untested on a real image.
 - **Not done:** NTFS deleted entries' paths when the parent record was reused (shown as
   `<record n>`), multi-PV LVM, APFS/FileVault and LUKS unlocking, carving of unallocated space.
+
+## 16. As built (outstanding items, 2026-12-16)
+
+- **LVM read by image-read.py** (`lvm_label`, `parse_lvm_config`, `LvmView`): libvslvm (20240504
+  and 20260901) fails on any volume group with more than one physical volume, so the label, the
+  text metadata (circular buffer) and the segment map are read here; linear and striped segments
+  across any number of physical volumes in the image (raw partitions or inside LUKS/BitLocker).
+  A group is listed under its first physical volume's partition; the others say so. RAID, thin,
+  snapshot and cache volumes are reported as unsupported. libvslvm is no longer built.
+- **LUKS1 and LUKS2 read by image-read.py**: libluksde has no LUKS2 (the default on current
+  distributions), so the headers, key slots (PBKDF2, Argon2i/Argon2id via python3-argon2), AF
+  merge, digest check and sector decryption (AES-XTS-plain64, AES-CBC-ESSIV/plain64 via
+  python3-cryptography) are done here. Unlocking derives the volume key once (`luks_key`); the
+  volume key, not the passphrase, is what volume-keys.ts keeps, so browsing doesn't repeat the
+  deliberately slow derivation (measured: 2–4 s to unlock, ~0.1 s per listing). The IV counts
+  512-byte sectors even with 4 KB encryption sectors (as cryptsetup sets up dm-crypt).
+- **BitLocker startup keys**: a `.BEK` file (base64 in the unlock request), written for libbde to
+  a private temporary file in /dev/shm and removed at once.
+- **APFS**: container and volume listing tested on a `mkapfs` container (apfsprogs); a macOS-made
+  image with files is still untested.
+- **Out of reach by design**: TPM-only BitLocker (the key is sealed in that machine's TPM), and
+  FileVault (no test volume can be made without a Mac). Carving unallocated space needs a file
+  carver, not an image reader: a separate feature.
+- **Tested** on 10.0.0.7: LUKS1, LUKS2 (PBKDF2 and Argon2id), Ubuntu full-disk encryption
+  (LUKS1 → LVM → ext4, then Analyse image), a 150 MB file spanning two physical volumes
+  (hash matched), BitLocker unlocked with a `.BEK` made on Windows 11 Pro, APFS container.

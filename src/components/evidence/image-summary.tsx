@@ -12,6 +12,8 @@ export type ImageVolume = {
   windows?: boolean; shadowCopies?: ShadowCopy[]; os?: "windows" | "linux" | "macos" | null;
   logicalVolumes?: (Omit<ImageVolume, "logicalVolumes" | "offset" | "scheme" | "type"> & { name: string })[];
   bitlocker?: { locked: boolean; encryption?: string; description?: string; protectors?: string[] } | null;
+  luks?: { locked: boolean; version?: number; encryption?: string; keySlots?: number } | null;
+  lvmNote?: string;
 };
 export const OS_LABEL: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS" };
 export type ShadowCopy = { id: string; index: number; created: string | null; identifier: string; size: number };
@@ -82,8 +84,9 @@ export function ImageSummary({ itemId, caseId, closed, hashed, onJobStarted }: {
                 {volumeName(v)} · {v.fs ? (v.fsDetail ?? FS_LABEL[v.fs] ?? v.fs) : "unknown file system"} · {formatBytes(v.size)}{v.type ? ` · ${v.type}` : ""}
                 {v.os && <span className="text-sky-400"> · {OS_LABEL[v.os]}</span>}
                 {v.shadowCopies?.length ? <span className="text-zinc-400"> · {v.shadowCopies.length} shadow cop{v.shadowCopies.length === 1 ? "y" : "ies"}</span> : null}
-                {v.error && !v.bitlocker && <span className="text-amber-400"> — {v.error}</span>}
-                {v.bitlocker && <BitLockerRow itemId={itemId} volume={v} onChanged={load} />}
+                {v.error && !v.bitlocker && !v.luks && <span className="text-amber-400"> — {v.error}</span>}
+                {v.lvmNote && <span className="text-zinc-500"> · {v.lvmNote}</span>}
+                {(v.bitlocker || v.luks) && <EncryptedRow itemId={itemId} volume={v} onChanged={load} />}
                 {v.logicalVolumes?.map((lv) => (
                   <div key={lv.id} className="ml-4 text-zinc-400">
                     LVM “{lv.name}” · {lv.fs ? (FS_LABEL[lv.fs] ?? lv.fs) : "unknown file system"}{lv.label ? ` “${lv.label}”` : ""} · {formatBytes(lv.size)}{lv.os && <span className="text-sky-400"> · {OS_LABEL[lv.os]}</span>}
@@ -190,13 +193,14 @@ function AnalysePanel({ itemId, volumes, onStarted }: { itemId: string; volumes:
   );
 }
 
-/** A BitLocker partition: what it is, and unlock (recovery password or password) or lock. */
-function BitLockerRow({ itemId, volume, onChanged }: { itemId: string; volume: ImageVolume; onChanged: () => void }) {
+/** An encrypted partition (BitLocker or LUKS): what it is, and unlock or lock. */
+function EncryptedRow({ itemId, volume, onChanged }: { itemId: string; volume: ImageVolume; onChanged: () => void }) {
+  const isLuks = !!volume.luks;
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"recoveryPassword" | "password">("recoveryPassword");
+  const [kind, setKind] = useState<"recoveryPassword" | "password" | "startupKey">(isLuks ? "password" : "recoveryPassword");
   const [value, setValue] = useState("");
   const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
-  const b = volume.bitlocker!;
+  const info = volume.bitlocker ?? volume.luks!;
   async function unlock() {
     setState({ busy: true });
     const res = await fetch(`/api/evidence/items/${itemId}/image/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ volume: volume.id, [kind]: value }) });
@@ -208,23 +212,37 @@ function BitLockerRow({ itemId, volume, onChanged }: { itemId: string; volume: I
     await fetch(`/api/evidence/items/${itemId}/image/unlock`, { method: "DELETE" });
     onChanged();
   }
+  async function readKeyFile(f: File | undefined) {
+    if (!f) return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let bin = "";
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    setValue(btoa(bin));
+  }
+  const desc = isLuks
+    ? `LUKS${volume.luks?.version ? volume.luks.version : ""}${volume.luks?.encryption ? ` ${volume.luks.encryption}` : ""}`
+    : `BitLocker${volume.bitlocker?.encryption ? ` ${volume.bitlocker.encryption}` : ""}${volume.bitlocker?.protectors?.length ? ` · protectors: ${volume.bitlocker.protectors.join(", ")}` : ""}`;
   return (
     <div className="ml-4 mt-0.5 text-zinc-400">
-      BitLocker{b.encryption ? ` ${b.encryption}` : ""}{b.protectors?.length ? ` · protectors: ${b.protectors.join(", ")}` : ""} ·{" "}
-      {b.locked
+      {desc} ·{" "}
+      {info.locked
         ? <>{!open && <button onClick={() => setOpen(true)} className="text-teal-400 hover:text-teal-300">Unlock…</button>}</>
         : <><span className="text-teal-400">unlocked</span> <button onClick={lock} className="text-zinc-500 hover:text-zinc-300">Lock</button></>}
       {open && (
         <div className="mt-1 flex flex-wrap items-center gap-2">
-          <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-200">
-            <option value="recoveryPassword">Recovery password</option><option value="password">Password</option>
-          </select>
-          <input type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === "recoveryPassword" ? "123456-123456-… (48 digits)" : "Password"}
-            className="w-72 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-zinc-200" />
+          {!isLuks && (
+            <select value={kind} onChange={(e) => { setKind(e.target.value as typeof kind); setValue(""); }} className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-zinc-200">
+              <option value="recoveryPassword">Recovery password</option><option value="password">Password</option><option value="startupKey">Startup key (.BEK file)</option>
+            </select>
+          )}
+          {kind === "startupKey"
+            ? <input type="file" accept=".bek,.BEK" onChange={(e) => readKeyFile(e.target.files?.[0])} className="text-zinc-300" />
+            : <input type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === "recoveryPassword" ? "123456-123456-… (48 digits)" : isLuks ? "Passphrase" : "Password"}
+                className="w-72 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-zinc-200" />}
           <button disabled={!value || state.busy} onClick={unlock} className="rounded bg-teal-600 px-2 py-0.5 text-white hover:bg-teal-500 disabled:opacity-50">{state.busy ? "Unlocking…" : "Unlock"}</button>
           <button onClick={() => { setOpen(false); setState({}); }} className="text-zinc-500">Cancel</button>
           {state.error && <span className="w-full text-red-400">{state.error}</span>}
-          <span className="w-full text-[11px] text-zinc-500">The key is kept, encrypted, in server memory (Redis) for 12 hours or until Lock; never in the database or the logs.</span>
+          <span className="w-full text-[11px] text-zinc-500">{isLuks ? "Unlocking a LUKS volume can take a few seconds. Its derived key" : "The key"} is kept, encrypted, in server memory (Redis) for 12 hours or until Lock; never in the database or the logs.</span>
         </div>
       )}
     </div>

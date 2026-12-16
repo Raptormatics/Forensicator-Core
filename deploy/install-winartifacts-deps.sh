@@ -239,6 +239,13 @@ build_libyal() {
   rm -rf "$dir"
 }
 
+# LUKS is read by image-read.py itself (libluksde has no LUKS2), with these two:
+if ! python3 -c "import cryptography, argon2" >/dev/null 2>&1; then
+  echo "==> Installing python3-cryptography and python3-argon2 (LUKS volumes in disk images)"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y python3-cryptography python3-argon2 \
+    || echo "WARNING: python3-cryptography/python3-argon2 failed to install; LUKS volumes can't be unlocked"
+fi
+
 #            library    version   flavour       sha256                                                            module
 build_libyal libewf     20260924  experimental  e2da4fdb8999b855948863d1bcb11e9427af959e789093491ed94dca397905b5  pyewf
 build_libyal libvmdk    20260714  alpha         8f429818aac09bd0457e6f550d39e705787856f7523d7b3c82caa8ee759678b1  pyvmdk
@@ -250,7 +257,6 @@ build_libyal libfsfat   20260826  experimental  c9cc019b5e45944526aff44594475ea0
 build_libyal libfshfs   20260922  experimental  44e2b92fb9f6e54074615eabeb6908473eb20f00cfd05ca638802ad794c6a067  pyfshfs
 build_libyal libfsapfs  20261030  experimental  c727d23197af3f2c9e39618545c4719366633a666725b83be2a3214a48a11df5  pyfsapfs
 build_libyal libvshadow  20260714  alpha         7e5a044f890097be8c401d91ef61322c31fe38e3c1fd3ae0973174d6c7569bd0  pyvshadow
-build_libyal libvslvm    20260901  experimental  9fd078e32a9f8d93409c846c732144e163f4540b68ff3e456080c2aa056670bb  pyvslvm
 build_libyal libbde      20260916  alpha         22a27c81f7e8a513235c18d642889b690fefd34aa5ee687929103be62246da68  pybde
 
 if [[ ! -x "${APP_DIR}/.venvs/winartifacts/bin/python3" ]]; then

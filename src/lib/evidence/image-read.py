@@ -226,6 +226,8 @@ def sniff_fs(view):
     head = view.read_at(0, 4096)
     if len(head) < 1100:
         return None
+    if head[0:6] == b"LUKS\xba\xbe":
+        return "luks"
     # Before FAT: a BitLocker boot sector imitates a FAT32 one.
     if head[3:11] == b"-FVE-FS-" or head[0:8] == b"-FVE-FS-":
         return "bitlocker"
@@ -340,16 +342,32 @@ class Locked(Fail):
 
 
 def bitlocker_view(view, vid):
-    """The decrypted view of a BitLocker partition, using this request's key for it."""
+    """The decrypted view of a BitLocker partition, using this request's key for it: a
+    recovery password, a password, or a startup key (.BEK file, base64)."""
     import pybde
+    import tempfile
     k = KEYS.get(vid) or {}
     if not k:
-        raise Locked("This volume is BitLocker-encrypted: unlock it with its recovery password or password first.")
+        raise Locked("This volume is BitLocker-encrypted: unlock it with its recovery password, password or startup key first.")
     v = pybde.volume()
     if k.get("recoveryPassword"):
         v.set_recovery_password(k["recoveryPassword"])
     if k.get("password"):
         v.set_password(k["password"])
+    if k.get("startupKey"):
+        # libbde reads a startup key only from a file: a private temporary file, removed at once.
+        fd, tmp = tempfile.mkstemp(suffix=".BEK", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        try:
+            os.write(fd, base64.b64decode(k["startupKey"]))
+            os.close(fd)
+            v.read_startup_key(tmp)
+        except Exception:
+            pass
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     try:
         v.open_file_object(view)
         if v.is_locked():
@@ -359,6 +377,198 @@ def bitlocker_view(view, vid):
     if v.is_locked():
         raise Locked("The BitLocker key did not unlock this volume.")
     return Handle(v, v.get_size())
+
+
+# ── LUKS (1 and 2), read here: libluksde has no LUKS2. Unlocking derives the volume key
+# once (PBKDF2 or Argon2, deliberately slow); the caller keeps that key ("volumeKey") so later
+# requests decrypt straight away.
+
+class LuksError(Locked):
+    pass
+
+
+def _sector_cipher(mode, key):
+    """f(sector_number, data) -> plaintext for aes-xts-plain64 / aes-cbc-essiv:sha256 /
+    aes-cbc-plain64."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    mode = mode.lower()
+    if mode.startswith("xts-plain64") or mode == "xts-plain":
+        def dec(n, data):
+            d = Cipher(algorithms.AES(key), modes.XTS(n.to_bytes(16, "little"))).decryptor()
+            return d.update(data) + d.finalize()
+        return dec
+    if mode.startswith("cbc-essiv"):
+        essiv = Cipher(algorithms.AES(hashlib.new(mode.split(":")[1] if ":" in mode else "sha256", key).digest()), modes.ECB()).encryptor()
+        def dec(n, data):
+            iv = essiv.update(n.to_bytes(16, "little"))
+            d = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+            return d.update(data) + d.finalize()
+        return dec
+    if mode.startswith("cbc-plain"):
+        def dec(n, data):
+            d = Cipher(algorithms.AES(key), modes.CBC(n.to_bytes(16, "little"))).decryptor()
+            return d.update(data) + d.finalize()
+        return dec
+    raise LuksError(f"LUKS cipher mode {mode} is not supported.")
+
+
+def _af_merge(data, key_len, stripes, hname):
+    def diffuse(buf):
+        size = hashlib.new(hname).digest_size
+        out = b""
+        for j in range(0, len(buf), size):
+            chunk = buf[j:j + size]
+            out += hashlib.new(hname, (j // size).to_bytes(4, "big") + chunk).digest()[:len(chunk)]
+        return out
+    d = bytes(key_len)
+    for i in range(stripes - 1):
+        block = data[i * key_len:(i + 1) * key_len]
+        d = diffuse(bytes(x ^ y for x, y in zip(d, block)))
+    last = data[(stripes - 1) * key_len:stripes * key_len]
+    return bytes(x ^ y for x, y in zip(d, last))
+
+
+def _decrypt_area(view, offset, size, cipher, mode, key):
+    if not cipher.lower().startswith("aes"):
+        raise LuksError(f"LUKS cipher {cipher} is not supported (AES only).")
+    dec = _sector_cipher(mode, key)
+    raw = view.read_at(offset, size)
+    return b"".join(dec(i, raw[i * 512:(i + 1) * 512]) for i in range((len(raw) + 511) // 512))
+
+
+def luks_header(view):
+    head = view.read_at(0, 4096)
+    if head[0:6] != b"LUKS\xba\xbe":
+        raise LuksError("Not a LUKS volume.")
+    version = struct.unpack_from(">H", head, 6)[0]
+    if version == 1:
+        cipher = head[8:40].split(b"\0")[0].decode()
+        mode = head[40:72].split(b"\0")[0].decode()
+        hname = head[72:104].split(b"\0")[0].decode()
+        payload, key_bytes = struct.unpack_from(">II", head, 104)
+        slots = []
+        for i in range(8):
+            active, iters = struct.unpack_from(">II", head, 208 + i * 48)
+            salt = head[216 + i * 48:248 + i * 48]
+            km_off, stripes = struct.unpack_from(">II", head, 248 + i * 48)
+            if active == 0x00AC71F3:
+                slots.append({"kdf": {"type": "pbkdf2", "hash": hname, "iterations": iters, "salt": salt},
+                              "offset": km_off * 512, "stripes": stripes, "afHash": hname, "keyBytes": key_bytes, "cipher": cipher, "mode": mode})
+        return {"version": 1, "cipher": cipher, "mode": mode, "keyBytes": key_bytes, "slots": slots,
+                "digest": {"hash": hname, "salt": head[132:164], "iterations": struct.unpack_from(">I", head, 164)[0], "value": head[112:132]},
+                "data": {"offset": payload * 512, "sectorSize": 512, "ivTweak": 0, "cipher": cipher, "mode": mode}}
+    if version == 2:
+        hdr_size = struct.unpack_from(">Q", head, 8)[0]
+        meta = json.loads(view.read_at(4096, hdr_size - 4096).split(b"\0")[0])
+        seg = meta["segments"][sorted(meta["segments"])[0]]
+        c, _, m = seg["encryption"].partition("-")
+        slots = []
+        for kid, ks in meta.get("keyslots", {}).items():
+            if ks.get("type") != "luks2":
+                continue
+            kdf = dict(ks["kdf"])
+            kdf["salt"] = base64.b64decode(kdf["salt"])
+            ac, _, am = ks["area"]["encryption"].partition("-")
+            slots.append({"id": kid, "kdf": kdf, "offset": int(ks["area"]["offset"]), "stripes": ks["af"]["stripes"], "afHash": ks["af"]["hash"],
+                          "keyBytes": ks["key_size"], "cipher": ac, "mode": am})
+        dg = next(d for d in meta["digests"].values())
+        return {"version": 2, "cipher": c, "mode": m, "keyBytes": slots[0]["keyBytes"] if slots else 64, "slots": slots,
+                "digest": {"hash": dg["hash"], "salt": base64.b64decode(dg["salt"]), "iterations": dg["iterations"], "value": base64.b64decode(dg["digest"])},
+                "data": {"offset": int(seg["offset"]), "sectorSize": int(seg.get("sector_size", 512)), "ivTweak": int(seg.get("iv_tweak", "0")), "cipher": c, "mode": m}}
+    raise LuksError(f"LUKS version {version} is not supported.")
+
+
+def luks_volume_key(view, password):
+    """Tries the passphrase on each key slot; the volume key, or LuksError."""
+    h = luks_header(view)
+    pw = password.encode("utf-8")
+    for slot in h["slots"]:
+        kdf = slot["kdf"]
+        t = kdf["type"]
+        if t == "pbkdf2":
+            dk = hashlib.pbkdf2_hmac(kdf["hash"], pw, kdf["salt"], kdf["iterations"], slot["keyBytes"])
+        elif t in ("argon2i", "argon2id"):
+            try:
+                from argon2.low_level import Type, hash_secret_raw
+            except ImportError:
+                raise LuksError("Argon2 key slots need python3-argon2 on the server.")
+            dk = hash_secret_raw(pw, kdf["salt"], time_cost=kdf["time"], memory_cost=kdf["memory"], parallelism=kdf["cpus"],
+                                 hash_len=slot["keyBytes"], type=Type.ID if t == "argon2id" else Type.I)
+        else:
+            continue
+        material = _decrypt_area(view, slot["offset"], slot["keyBytes"] * slot["stripes"], slot["cipher"], slot["mode"], dk)
+        vk = _af_merge(material, slot["keyBytes"], slot["stripes"], slot["afHash"])
+        d = h["digest"]
+        if hashlib.pbkdf2_hmac(d["hash"], vk, d["salt"], d["iterations"], len(d["value"])) == d["value"]:
+            return vk
+    raise LuksError("The passphrase did not unlock this LUKS volume.")
+
+
+class LuksView(View):
+    def __init__(self, base, data, key):
+        size = base.size - data["offset"]
+        super().__init__(size)
+        self.base, self.off, self.ss, self.tweak = base, data["offset"], data["sectorSize"], data["ivTweak"]
+        if not data["cipher"].lower().startswith("aes"):
+            raise LuksError(f"LUKS cipher {data['cipher']} is not supported (AES only).")
+        self.dec = _sector_cipher(data["mode"], key)
+
+    def read_at(self, offset, n):
+        ss = self.ss
+        first, last = offset // ss, (offset + n - 1) // ss
+        raw = self.base.read_at(self.off + first * ss, (last - first + 1) * ss)
+        # The IV counts 512-byte sectors whatever the encryption sector size (dm-crypt without
+        # iv_large_sectors, as cryptsetup sets up LUKS2), plus the segment's iv_tweak.
+        plain = b"".join(self.dec(self.tweak + (first + i) * (ss // 512), raw[i * ss:(i + 1) * ss]) for i in range(len(raw) // ss))
+        return plain[offset - first * ss:offset - first * ss + n]
+
+
+def luks_view(view, vid):
+    """The decrypted view of a LUKS volume, with this request's volume key or passphrase."""
+    k = KEYS.get(vid) or {}
+    if k.get("volumeKey"):
+        key = bytes.fromhex(k["volumeKey"])
+    elif k.get("password"):
+        key = luks_volume_key(view, k["password"])
+    else:
+        raise Locked("This volume is LUKS-encrypted: unlock it with its passphrase first.")
+    return LuksView(view, luks_header(view)["data"], key)
+
+
+def luks_info(view):
+    out = {"locked": True}
+    try:
+        h = luks_header(view)
+        out["version"] = h["version"]
+        out["encryption"] = f"{h['cipher']}-{h['mode']}"
+        out["keySlots"] = len(h["slots"])
+    except Exception:
+        pass
+    return out
+
+
+def cmd_luks_key(disk, req):
+    """Derives a LUKS volume's key from its passphrase (once, at unlock): the caller keeps the
+    key instead of the passphrase."""
+    vid = req.get("volume")
+    for v, off, size, _, _ in volumes(disk)[1]:
+        if v == vid:
+            view = Sub(disk, off, size)
+            if sniff_fs(view) != "luks":
+                raise Fail("That volume is not LUKS-encrypted.")
+            return {"volumeKey": luks_volume_key(view, (KEYS.get(vid) or {}).get("password") or "").hex()}
+    raise Fail(f"No volume {vid} in this image.")
+
+
+def decrypted(view, vid):
+    """(view, kind, encryption info) with BitLocker or LUKS opened when this request has the
+    key; raises Locked otherwise."""
+    kind = sniff_fs(view)
+    if kind == "bitlocker":
+        return bitlocker_view(view, vid)
+    if kind == "luks":
+        return luks_view(view, vid)
+    return view
 
 
 def bitlocker_info(view):
@@ -380,13 +590,165 @@ def bitlocker_info(view):
     return out
 
 
-def lvm_volumes(view):
-    import pyvslvm
-    h = pyvslvm.handle()
-    h.open_file_object(view)
-    h.open_physical_volume_files_as_file_objects([view])
-    vg = h.get_volume_group()
-    return vg, [vg.get_logical_volume(i) for i in range(vg.get_number_of_logical_volumes())]
+# LVM2, read here rather than with libvslvm: libvslvm (20240504 and 20260901) fails on any
+# volume group with more than one physical volume ("physical volume value already set").
+
+def lvm_label(view):
+    """(pv uuid, metadata text) of an LVM2 physical volume, or None."""
+    head = view.read_at(0, 2048)
+    for sector in range(4):
+        lab = head[sector * 512:(sector + 1) * 512]
+        if lab[0:8] == b"LABELONE" and lab[24:32] == b"LVM2 001":
+            pvh = sector * 512 + struct.unpack_from("<I", lab, 20)[0]
+            buf = view.read_at(0, pvh + 1024)
+            uuid = buf[pvh:pvh + 32].decode("ascii", "replace")
+            pos = pvh + 40
+            while struct.unpack_from("<QQ", buf, pos) != (0, 0):  # data areas
+                pos += 16
+            pos += 16
+            text = None
+            mda_off, _ = struct.unpack_from("<QQ", buf, pos)  # first metadata area
+            if mda_off:
+                mh = view.read_at(mda_off, 512)
+                if mh[4:20] == b" LVM2 x[5A%r0N*>":
+                    mda_size = struct.unpack_from("<Q", mh, 32)[0]
+                    off, size = struct.unpack_from("<QQ", mh, 40)
+                    if size:
+                        if off + size <= mda_size:
+                            raw = view.read_at(mda_off + off, size)
+                        else:  # the metadata wraps round the circular buffer
+                            first = mda_size - off
+                            raw = view.read_at(mda_off + off, first) + view.read_at(mda_off + 512, size - first)
+                        text = raw.split(b"\0")[0].decode("utf-8", "replace")
+            return uuid, text
+    return None
+
+
+def parse_lvm_config(text):
+    """LVM2's text metadata format: name { ... }, key = value, [lists]; # comments."""
+    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[{}\[\],=]|[^\s{}\[\],=#"]+|#[^\n]*', text)
+    tokens = [t for t in tokens if not t.startswith("#")]
+    pos = 0
+
+    def value():
+        nonlocal pos
+        t = tokens[pos]; pos += 1
+        if t == "[":
+            out = []
+            while tokens[pos] != "]":
+                if tokens[pos] == ",":
+                    pos += 1; continue
+                out.append(value())
+            pos += 1
+            return out
+        if t.startswith('"'):
+            return t[1:-1]
+        try:
+            return int(t)
+        except ValueError:
+            return t
+
+    def section():
+        nonlocal pos
+        out = {}
+        while pos < len(tokens) and tokens[pos] != "}":
+            key = tokens[pos]; pos += 1
+            if tokens[pos] == "{":
+                pos += 1; out[key] = section(); pos += 1
+            elif tokens[pos] == "=":
+                pos += 1; out[key] = value()
+        return out
+
+    return section()
+
+
+class LvmView(View):
+    """A logical volume: its segments mapped onto the physical volumes' extents (linear or
+    striped)."""
+
+    def __init__(self, segments, size):
+        super().__init__(size)
+        self.segments = segments  # (lv start, length, stripe_size or None, [(pv view, pv offset)])
+
+    def read_at(self, offset, n):
+        out = []
+        while n > 0:
+            seg = next((s for s in self.segments if s[0] <= offset < s[0] + s[1]), None)
+            if seg is None:
+                break
+            start, length, ssize, stripes = seg
+            rel = offset - start
+            if len(stripes) == 1:
+                take = min(n, start + length - offset)
+                pv, base = stripes[0]
+                chunk = pv.read_at(base + rel, take)
+            else:
+                chunk_no, within = divmod(rel, ssize)
+                stripe = chunk_no % len(stripes)
+                row = chunk_no // len(stripes)
+                take = min(n, ssize - within, start + length - offset)
+                pv, base = stripes[stripe]
+                chunk = pv.read_at(base + row * ssize + within, take)
+            if not chunk:
+                break
+            out.append(chunk)
+            offset += len(chunk)
+            n -= len(chunk)
+        return b"".join(out)
+
+
+def lvm_groups(pvs):
+    """Volume groups from LVM physical volumes [(owner id, view)]: [{name, owner, missing,
+    lvs: [(name, LvmView | None, problem)]}]. owner: the partition the group is listed under."""
+    labels = {}
+    for owner, view in pvs:
+        lab = lvm_label(view)
+        if lab:
+            labels[lab[0]] = (owner, view, lab[1])
+    groups = {}
+    for uuid, (owner, view, text) in labels.items():
+        if not text:
+            continue
+        cfg = parse_lvm_config(text)
+        for vgname, vg in cfg.items():
+            if not isinstance(vg, dict) or "physical_volumes" not in vg:
+                continue
+            key = vg.get("id", vgname)
+            if key in groups:
+                continue
+            ext = int(vg.get("extent_size", 8192)) * 512
+            pvmap, missing = {}, []
+            for pvname, pv in vg["physical_volumes"].items():
+                found = labels.get(str(pv.get("id", "")).replace("-", ""))
+                if found:
+                    pvmap[pvname] = (found[1], int(pv.get("pe_start", 2048)) * 512)
+                else:
+                    missing.append(pvname)
+            lvs = []
+            for lvname, lv in (vg.get("logical_volumes") or {}).items():
+                segs, size, problem = [], 0, None
+                for sk in sorted((k for k in lv if re.fullmatch(r"segment\d+", k)), key=lambda k: int(k[7:])):
+                    sg = lv[sk]
+                    if sg.get("type") != "striped":
+                        problem = f"{sg.get('type')} logical volumes are not supported"
+                        break
+                    stripes = sg.get("stripes") or []
+                    mapped = []
+                    for i in range(0, len(stripes), 2):
+                        pv = pvmap.get(stripes[i])
+                        if not pv:
+                            problem = f"physical volume {stripes[i]} is not in this image"
+                            break
+                        mapped.append((pv[0], pv[1] + int(stripes[i + 1]) * ext))
+                    if problem:
+                        break
+                    length = int(sg["extent_count"]) * ext
+                    ssize = int(sg.get("stripe_size", 0)) * 512 if len(mapped) > 1 else None
+                    segs.append((int(sg["start_extent"]) * ext, length, ssize, mapped))
+                    size = max(size, int(sg["start_extent"]) * ext + length)
+                lvs.append((lvname, None if problem else LvmView(segs, size), problem))
+            groups[key] = {"name": vgname, "owner": owner, "missing": missing, "lvs": lvs, "pvCount": len(vg["physical_volumes"])}
+    return list(groups.values())
 
 
 def is_lvm(view):
@@ -412,7 +774,7 @@ def os_of(kind, fs):
 
 
 def describe_fs(kind, view, vid, entry):
-    """Fills entry with what the file system on view holds."""
+    """Fills entry with what the file system on view holds (LVM is handled by describe)."""
     entry["fs"] = kind
     if kind in ("ntfs", "ext", "fat", "hfs"):
         try:
@@ -438,42 +800,63 @@ def describe_fs(kind, view, vid, entry):
             entry["readable"] = True
         except Exception as e:
             entry["error"] = str(e).splitlines()[0][:300]
-    elif kind is None and is_lvm(view):
-        entry["fs"] = "lvm"
-        try:
-            vg, lvs = lvm_volumes(view)
-            entry["label"] = vg.get_name()
-            entry["logicalVolumes"] = []
-            for i, lv in enumerate(lvs):
-                lview = Handle(lv, lv.get_size())
-                sub = {"id": f"{vid}.l{i}", "name": lv.get_name(), "size": lv.get_size(), "label": None, "readable": False}
-                describe_fs(sniff_fs(lview), lview, f"{vid}.l{i}", sub)
-                entry["logicalVolumes"].append(sub)
-            entry["readable"] = True
-        except ImportError:
-            entry["error"] = "LVM support (libvslvm) is not installed on the server."
-        except Exception as e:
-            entry["error"] = str(e).splitlines()[0][:300]
+
+
+def plain_views(disk):
+    """[(partition id, view after decryption, entry)] for every partition, with BitLocker and
+    LUKS opened where this request has the key."""
+    _, vols = volumes(disk)
+    out = []
+    for vid, off, size, sch, tname in vols:
+        view = Sub(disk, off, size)
+        entry = {"id": vid, "offset": off, "size": size, "scheme": sch, "type": tname, "fs": sniff_fs(view), "label": None, "readable": False}
+        if entry["fs"] == "bitlocker":
+            entry["bitlocker"] = bitlocker_info(view)
+        elif entry["fs"] == "luks":
+            entry["luks"] = luks_info(view)
+        if entry["fs"] in ("bitlocker", "luks"):
+            try:
+                view = decrypted(view, vid)
+                entry[entry["fs"]]["locked"] = False
+                entry["fs"] = sniff_fs(view)
+            except Locked as e:
+                entry["error"] = str(e)
+                view = None
+        out.append((vid, view, entry))
+    return out
 
 
 def describe(disk):
-    scheme, vols = volumes(disk)
+    scheme, _ = volumes(disk)
+    parts = plain_views(disk)
+    lvm = [(vid, view) for vid, view, entry in parts if view is not None and entry["fs"] is None and is_lvm(view)]
+    groups = lvm_groups(lvm) if lvm else []
     result = []
-    for vid, off, size, sch, tname in vols:
-        view = Sub(disk, off, size)
-        kind = sniff_fs(view)
-        entry = {"id": vid, "offset": off, "size": size, "scheme": sch, "type": tname, "fs": kind, "label": None, "readable": False}
-        if kind == "bitlocker":
-            entry["bitlocker"] = bitlocker_info(view)
-            try:
-                view = bitlocker_view(view, vid)
-                entry["bitlocker"]["locked"] = False
-                kind = sniff_fs(view)
-            except Locked as e:
-                entry["error"] = str(e)
-                result.append(entry)
-                continue
-        describe_fs(kind, view, vid, entry)
+    for vid, view, entry in parts:
+        if view is not None and (vid, view) in lvm:
+            entry["fs"] = "lvm"
+            mine = [g for g in groups if g["owner"] == vid]
+            member = next((g for g in groups if g["owner"] != vid and any(v is view for _, v in lvm)), None)
+            if mine:
+                g = mine[0]
+                entry["label"] = g["name"]
+                entry["readable"] = True
+                if g["pvCount"] > 1:
+                    entry["lvmNote"] = f"volume group of {g['pvCount']} physical volumes" + (f"; missing from this image: {', '.join(g['missing'])}" if g["missing"] else "")
+                entry["logicalVolumes"] = []
+                for i, (name, lview, problem) in enumerate(g["lvs"]):
+                    sub = {"id": f"{vid}.l{i}", "name": name, "size": lview.size if lview else 0, "label": None, "readable": False}
+                    if lview is None:
+                        sub["error"] = problem
+                    else:
+                        describe_fs(sniff_fs(lview), lview, f"{vid}.l{i}", sub)
+                    entry["logicalVolumes"].append(sub)
+            else:
+                owner = next((g["owner"] for g in groups if any(o == vid for o, _ in lvm)), None)
+                entry["lvmNote"] = "physical volume of an LVM volume group listed under another partition"
+                entry["readable"] = False
+        elif view is not None:
+            describe_fs(entry["fs"], view, vid, entry)
         result.append(entry)
     return scheme, result
 
@@ -518,9 +901,7 @@ def open_volume(disk, vol_id):
     if not match:
         raise Fail(f"No volume {vol_id} in this image.")
     _, off, size, _, _ = match[0]
-    view = Sub(disk, off, size)
-    if sniff_fs(view) == "bitlocker":
-        view = bitlocker_view(view, base)
+    view = decrypted(Sub(disk, off, size), base)
     if sub == "s":
         import pyvshadow
         vss = pyvshadow.volume()
@@ -530,10 +911,17 @@ def open_volume(disk, vol_id):
         st = vss.get_store(idx)
         view = Handle(st, st.get_volume_size())
     elif sub == "l":
-        _, lvs = lvm_volumes(view)
-        if idx >= len(lvs):
+        pvs = []
+        for vid2, v2, e2 in plain_views(disk):
+            if v2 is not None and e2["fs"] is None and is_lvm(v2):
+                pvs.append((vid2, v2))
+        group = next((g for g in lvm_groups(pvs) if g["owner"] == base), None)
+        if not group or idx >= len(group["lvs"]):
             raise Fail(f"No logical volume {idx} on {base}.")
-        view = Handle(lvs[idx], lvs[idx].get_size())
+        name, lview, problem = group["lvs"][idx]
+        if lview is None:
+            raise Fail(f"Logical volume {name}: {problem}.")
+        view = lview
     kind = sniff_fs(view)
     if kind is None:
         raise Fail("No file system this reader knows was found on this volume.")
@@ -1131,6 +1519,8 @@ def main():
             emit(info)
         elif cmd == "hash":
             emit(cmd_hash(disk, info))
+        elif cmd == "luks_key":
+            emit(cmd_luks_key(disk, req))
         elif cmd in ("list", "stat", "read", "extract", "extract_profile", "deleted"):
             kind, fs = open_volume(disk, req.get("volume") or "whole")
             if cmd == "list":
@@ -1155,6 +1545,9 @@ def main():
         sys.exit(2)
     except (IOError, OSError) as e:
         emit({"error": str(e).splitlines()[0][:500] if str(e) else type(e).__name__})
+        sys.exit(2)
+    except Exception as e:  # a reader bug or an image it doesn't expect: never a raw traceback
+        emit({"error": f"The image could not be read here ({type(e).__name__}: {str(e).splitlines()[0][:300] if str(e) else ''})."})
         sys.exit(2)
 
 

@@ -9,7 +9,9 @@ import crypto from "crypto";
 import { evidenceRedis } from "./jobs";
 
 export const KEY_TTL_SECONDS = 12 * 60 * 60;
-export type VolumeKey = { recoveryPassword?: string; password?: string };
+/** BitLocker: recoveryPassword, password or startupKey (a .BEK file, base64). LUKS: volumeKey
+ *  (hex), derived from the passphrase once at unlock; the passphrase itself is not kept. */
+export type VolumeKey = { recoveryPassword?: string; password?: string; startupKey?: string; volumeKey?: string };
 
 function secretKey(): Buffer {
   const secret = process.env.NEXTAUTH_SECRET;
