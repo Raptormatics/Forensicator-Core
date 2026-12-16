@@ -77,7 +77,7 @@ export default function DiskAnalysisPage() {
                     : i.lastAnalysis?.status === "failed" ? <span className="text-red-400" title={i.lastAnalysis.error ?? ""}>failed</span> : <span className="text-zinc-600">—</span>}
                 </td>
                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                  {i.hashStatus !== "pending" && i.hashStatus !== "failed" && <Link href={`/cases/${i.caseId}/evidence/explore/${i.id}`} title="Open disk explorer" className="text-zinc-400 hover:text-zinc-100 inline-block"><FolderTree className="h-3.5 w-3.5" /></Link>}
+                  {i.hashStatus !== "pending" && i.hashStatus !== "failed" && <Link href={`/disk-analysis/${i.id}/explore`} title="Open disk explorer" className="text-zinc-400 hover:text-zinc-100 inline-block"><FolderTree className="h-3.5 w-3.5" /></Link>}
                 </td>
               </tr>
             ))}

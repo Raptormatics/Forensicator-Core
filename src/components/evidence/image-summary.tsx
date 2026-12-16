@@ -67,7 +67,7 @@ export function ImageSummary({ itemId, caseId, closed, hashed, onJobStarted }: {
     <div className="rounded-md border border-zinc-800 p-3 space-y-3">
       <div className="flex items-center justify-between">
         <p className="text-xs font-medium text-zinc-300">Disk image</p>
-        {info && <Link href={`/cases/${caseId}/evidence/explore/${itemId}`} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-2.5 py-1 text-xs text-white hover:bg-teal-500"><FolderTree className="h-3.5 w-3.5" /> Open disk explorer</Link>}
+        {info && <Link href={`/disk-analysis/${itemId}/explore`} className="flex items-center gap-1.5 rounded-md bg-teal-600 px-2.5 py-1 text-xs text-white hover:bg-teal-500"><FolderTree className="h-3.5 w-3.5" /> Open disk explorer</Link>}
       </div>
       {error && <p className="text-xs text-red-400">{error}</p>}
       {!info && !error && <p className="text-xs text-zinc-500 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading the image…</p>}

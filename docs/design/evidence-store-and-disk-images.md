@@ -383,7 +383,7 @@ one and will cite store items and image paths as evidence sources.
     folder, or same location directory; for linked images that directory is authoritative).
     Opening a later segment explains to open the first. Differencing VHD/VMDK and QCOW2 with a
     backing file are refused with a message.
-- **Explorer** `/cases/[id]/evidence/explore/[itemId]?volume=&path=`: partitions (APFS
+- **Explorer** `/disk-analysis/[itemId]/explore?volume=&path=` (the old `/cases/[id]/evidence/explore/[itemId]` redirects): partitions (APFS
   container volumes listed under theirs), folder listing (folders of ≤ 20,000 entries sorted,
   larger ones paged in file-system order), filter, go to path, details (NTFS MFT record and
   sequence, attributes, `$FILE_NAME` times, streams; ext/HFS+ mode, owner, inode, link target),

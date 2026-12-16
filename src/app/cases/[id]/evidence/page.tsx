@@ -609,7 +609,7 @@ function ItemPanel({ itemId, caseId, onClose, onChanged }: { itemId: string; cas
           <dt className="text-zinc-500">Collected from</dt>
           <dd className="text-zinc-300 break-all">
             {d.derivedFromItem
-              ? <Link href={`/cases/${caseId}/evidence/explore/${d.derivedFromItem.id}?volume=${encodeURIComponent(it.derivedFrom.volume)}&path=${encodeURIComponent(it.derivedFrom.path.split("/").slice(0, -1).join("/") || "/")}`} className="text-teal-400 hover:text-teal-300">{it.derivedFrom.imageName}</Link>
+              ? <Link href={`/disk-analysis/${d.derivedFromItem.id}/explore?volume=${encodeURIComponent(it.derivedFrom.volume)}&path=${encodeURIComponent(it.derivedFrom.path.split("/").slice(0, -1).join("/") || "/")}`} className="text-teal-400 hover:text-teal-300">{it.derivedFrom.imageName}</Link>
               : <span>{it.derivedFrom.imageName} <span className="text-zinc-500">(deleted)</span></span>}
             {" "}· {it.derivedFrom.volumeLabel} · {it.derivedFrom.path}{it.derivedFrom.stream ? `:${it.derivedFrom.stream}` : ""}
           </dd>
