@@ -1,7 +1,7 @@
 "use client";
 /** One disk image: its partitions and file systems, Verify, Analyse image and the disk
- *  explorer, with the case's background work. The image itself lives in the case's
- *  Evidence Store. */
+ *  explorer, with the case's background work and the files collected from the image. The
+ *  image itself lives in the case's Evidence Store. */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -9,6 +9,7 @@ import { ArrowLeft, FolderOpen, HardDrive, Link2, Loader2 } from "lucide-react";
 import { formatBytes } from "@/lib/evidence/client-upload";
 import { ImageSummary } from "@/components/evidence/image-summary";
 import { EvidenceJobs } from "@/components/evidence/evidence-jobs";
+import { CollectedFromImage } from "@/components/evidence/collected-from-image";
 
 type Detail = {
   item: { id: string; name: string; caseId: string; folderId: string | null; sizeBytes: string; sha256: string | null; hashStatus: string; kind: string };
@@ -23,6 +24,8 @@ export default function DiskImagePage() {
   const [kase, setKase] = useState<{ caseSeq: number; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [jobsKey, setJobsKey] = useState(0);
+  const [collectedKey, setCollectedKey] = useState(0);
+  const jobEnded = useCallback(() => setCollectedKey((k) => k + 1), []);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/evidence/items/${itemId}`);
@@ -66,7 +69,8 @@ export default function DiskImagePage() {
           {hashing && <p className="text-xs text-zinc-400 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Hashing the image file. Exploring and analysing open when it is done.</p>}
           {it.hashStatus === "failed" && <p className="text-xs text-red-400">Hashing the image failed. Hash it again from its details in the <Link href={folderHref} className="underline">Evidence Store</Link>.</p>}
           <ImageSummary itemId={it.id} caseId={it.caseId} closed={d.case.closed} hashed={!!it.sha256} onJobStarted={() => setJobsKey((k) => k + 1)} />
-          <EvidenceJobs caseId={it.caseId} refreshKey={jobsKey} />
+          <EvidenceJobs caseId={it.caseId} refreshKey={jobsKey} onFinished={jobEnded} />
+          <CollectedFromImage itemId={it.id} caseId={it.caseId} refreshKey={collectedKey} />
         </>}
     </div>
   );

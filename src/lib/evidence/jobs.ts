@@ -192,7 +192,8 @@ async function runCollect(job: EvidenceJob, actor: JobActor) {
               const relDirs = f.rel ? f.rel.split("/").slice(0, -1) : [];
               const name = f.rel ? f.rel.split("/").pop()! : leafName;
               const folderId = await ensureFolders(job.caseId, null, [...base, ...relDirs], actor.id);
-              const inside = f.rel ? [...parts, ...f.rel.split("/")].join("/") : p.path;
+              // No leading slash: "/" + inside below (a single file's p.path already starts with one).
+              const inside = [...parts, ...(f.rel ? f.rel.split("/") : [])].join("/");
               const item = await finalizeStoredItem({
                 source: chosen.source!, staging: path.join(work, f.tmp), sizeBytes: BigInt(f.size),
                 hashes: { sha256: f.sha256, sha1: f.sha1, md5: f.md5 },
