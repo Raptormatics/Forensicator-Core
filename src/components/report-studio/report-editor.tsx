@@ -226,11 +226,12 @@ function Toolbar({ editor }: { editor: Editor }) {
   const inTable = editor.isActive("table");
   async function addImage() {
     const input = document.createElement("input");
-    input.type = "file"; input.accept = "image/png,image/jpeg,image/gif,image/webp";
+    input.type = "file"; input.accept = "image/png,image/jpeg"; // what every export format can show
     input.onchange = () => {
       const f = input.files?.[0];
       if (!f) return;
       if (f.size > 3 * 1024 * 1024) { alert("Images up to 3 MB: reduce it first."); return; }
+      if (!/^image\/(png|jpeg)$/.test(f.type)) { alert("PNG or JPEG images only: every export format can show those."); return; }
       const r = new FileReader();
       r.onload = () => c().setImage({ src: String(r.result), alt: f.name }).run();
       r.readAsDataURL(f);

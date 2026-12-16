@@ -170,7 +170,7 @@ function block(n: JNode, ctx: Ctx): FileChild[] {
       return [new Paragraph({ children: [new PageBreak()] })];
     case "image": {
       const img = imageOf(String(n.attrs?.src ?? ""));
-      if (!img) return [new Paragraph({ children: [new TextRun({ text: "[image: only PNG, JPEG and GIF images are exported]", italics: true, color: MUTED })] })];
+      if (!img) return [new Paragraph({ children: [new TextRun({ text: "[image: only PNG and JPEG images are exported]", italics: true, color: MUTED })] })];
       return [new Paragraph({ children: [new ImageRun({ type: img.type, data: img.data, transformation: { width: img.w, height: img.h }, altText: { name: "image", title: String(n.attrs?.title ?? ""), description: String(n.attrs?.alt ?? "") } })], spacing: { after: 120 } })];
     }
     case "table": {

@@ -100,7 +100,9 @@ function block(n: JNode, ctx: Ctx): Content[] {
       return [{ text: "", pageBreak: "after" }];
     case "image": {
       const src = String(n.attrs?.src ?? "");
-      return src.startsWith("data:image/") ? [{ image: src, fit: [515, 400], margin: [0, 0, 0, 6] }] : [];
+      // pdfmake reads PNG and JPEG only; anything else would fail the whole export.
+      if (/^data:image\/(png|jpe?g);base64,/i.test(src)) return [{ image: src, fit: [515, 400], margin: [0, 0, 0, 6] }];
+      return src ? [{ text: "[image: only PNG and JPEG images are exported]", italics: true, color: MUTED, fontSize: 9 }] : [];
     }
     case "table": {
       const body = (n.content ?? []).map((row) => (row.content ?? []).map((cell) => ({
