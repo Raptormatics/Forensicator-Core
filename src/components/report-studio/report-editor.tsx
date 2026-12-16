@@ -16,8 +16,7 @@ import {
 } from "lucide-react";
 import { Citation, LiveBlock, PageBreak, type LiveRefresher } from "./extensions";
 import { ExportDialog } from "./export-dialog";
-import { CommentHighlights } from "./comments";
-import { CommentsPanel } from "./comments-panel";
+import { COMMENTS_AVAILABLE, CommentsPanel, commentExtensions } from "./comments-slot";
 import { ReviewSlot } from "./review-slot";
 import type { ReviewInfo } from "@/lib/report-studio/review";
 import { LIVE_TITLES, type CitationAttrs, type JNode, type LiveAttrs, type LiveKind } from "@/lib/report-studio/doc";
@@ -47,7 +46,7 @@ function extensions(refresh?: LiveRefresher) {
     Citation,
     LiveBlock.configure({ refresh }),
     PageBreak,
-    CommentHighlights,
+    ...commentExtensions,
   ];
 }
 
@@ -202,7 +201,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
           <p className="text-xs text-zinc-500">{data.report.templateName} · <span className={data.report.status === "final" ? "text-teal-300" : data.report.status === "in_review" ? "text-amber-300" : ""}>{STATUS_LABEL[data.report.status] ?? data.report.status}{data.report.status === "final" && data.finals[0] ? `, version ${data.finals[0].version}` : ""}</span> · {status}</p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setPanel(panel === "comments" ? null : "comments")} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:border-zinc-600 ${openComments ? "border-amber-800 text-amber-200" : "border-zinc-800 text-zinc-300"}`}><MessageSquare className="h-3.5 w-3.5" /> Comments{openComments ? ` (${openComments})` : ""}</button>
+          {COMMENTS_AVAILABLE && <button onClick={() => setPanel(panel === "comments" ? null : "comments")} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs hover:border-zinc-600 ${openComments ? "border-amber-800 text-amber-200" : "border-zinc-800 text-zinc-300"}`}><MessageSquare className="h-3.5 w-3.5" /> Comments{openComments ? ` (${openComments})` : ""}</button>}
           <button onClick={() => setPanel(panel === "revisions" ? null : "revisions")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><History className="h-3.5 w-3.5" /> Revisions ({data.revisions.length})</button>
           {!ro && <button onClick={() => setPanel(panel === "insert" ? null : "insert")} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Link2 className="h-3.5 w-3.5" /> Insert from the case</button>}
           <button onClick={() => setExporting(true)} className="flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600"><Download className="h-3.5 w-3.5" /> Export</button>
@@ -237,8 +236,8 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
 
       <div className={`grid gap-4 ${panel ? "lg:grid-cols-[1fr_340px]" : ""}`}>
         <div className="min-w-0 space-y-2">
-          {!ro && editor && <Toolbar editor={editor} onComment={() => { setPanel("comments"); setCommentDraft((n) => n + 1); }} />}
-          {ro && editor && !data.case.closed && data.report.status !== "final" && (
+          {!ro && editor && <Toolbar editor={editor} onComment={COMMENTS_AVAILABLE ? () => { setPanel("comments"); setCommentDraft((n) => n + 1); } : undefined} />}
+          {COMMENTS_AVAILABLE && ro && editor && !data.case.closed && data.report.status !== "final" && (
             <p className="text-xs text-zinc-500">Select text in the report to comment on it, then click <button onMouseDown={(e) => e.preventDefault()} onClick={() => { setPanel("comments"); setCommentDraft((n) => n + 1); }} className="text-amber-300 hover:text-amber-200">Comment</button>.</p>
           )}
           <div className={styles.paper}><EditorContent editor={editor} /></div>
@@ -283,7 +282,7 @@ export function ReportEditor({ caseId, reportId }: { caseId: string; reportId: s
   );
 }
 
-function Toolbar({ editor, onComment }: { editor: Editor; onComment: () => void }) {
+function Toolbar({ editor, onComment }: { editor: Editor; onComment?: () => void }) {
   const b = (title: string, icon: React.ReactNode, run: () => void, active = false) => (
     <button type="button" title={title} onMouseDown={(e) => e.preventDefault()} onClick={run}
       className={`rounded p-1.5 ${active ? "bg-zinc-700 text-white" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}>{icon}</button>
@@ -327,8 +326,8 @@ function Toolbar({ editor, onComment }: { editor: Editor; onComment: () => void 
       {b("Page break", <Scissors className="h-4 w-4" />, () => c().insertContent({ type: "pageBreak" }).run())}
       {b("Image", <ImageIcon className="h-4 w-4" />, addImage)}
       {b("Table", <Table2 className="h-4 w-4" />, () => c().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run())}
-      <span className="mx-1 h-5 w-px bg-zinc-800" />
-      {b("Comment on the selected text", <MessageSquarePlus className="h-4 w-4" />, onComment)}
+      {onComment && <span className="mx-1 h-5 w-px bg-zinc-800" />}
+      {onComment && b("Comment on the selected text", <MessageSquarePlus className="h-4 w-4" />, onComment)}
       {inTable && (
         <span className="flex items-center gap-1 ml-1 text-[11px] text-zinc-400">
           <button onClick={() => c().addRowAfter().run()} className="rounded px-1.5 py-0.5 hover:bg-zinc-800">+ row</button>

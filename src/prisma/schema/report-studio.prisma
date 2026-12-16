@@ -31,7 +31,6 @@ model CaseReport {
   revisions CaseReportRevision[]
   exports   CaseReportExport[]
   finals    CaseReportFinal[]
-  comments  CaseReportComment[]
 
   @@index([caseId])
   @@map("case_reports")
@@ -116,28 +115,4 @@ model CaseReportFinal {
 
   @@unique([reportId, version])
   @@map("case_report_finals")
-}
-
-/// A comment on a report, anchored to the text it quotes (with the text around it to tell
-/// repeated words apart): the report's content is never changed by commenting.
-model CaseReportComment {
-  id           String     @id @default(uuid()) @db.Uuid
-  reportId     String     @map("report_id") @db.Uuid
-  report       CaseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
-  /// A reply's thread (the first comment); null for the first comment of a thread.
-  parentId     String?    @map("parent_id") @db.Uuid
-  quote        String?
-  prefix       String?
-  suffix       String?
-  body         String
-  /// The revision the report was at when the comment was written.
-  revision     Int
-  authorId     String     @map("author_id") @db.Uuid
-  createdAt    DateTime   @default(now()) @map("created_at")
-  editedAt     DateTime?  @map("edited_at")
-  resolvedAt   DateTime?  @map("resolved_at")
-  resolvedById String?    @map("resolved_by_id") @db.Uuid
-
-  @@index([reportId])
-  @@map("case_report_comments")
 }

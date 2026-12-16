@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { isClosed, jsonSafe } from "@/lib/evidence/access";
 import { currentContent, loadReport, lockedReason } from "@/lib/report-studio/access";
-import { finalisePolicy, reviewInfo } from "@/lib/report-studio/review";
+import { finalisePolicy, openCommentCount, reviewInfo } from "@/lib/report-studio/review";
 import { templateById } from "@/lib/report-studio/templates";
 
 export const runtime = "nodejs";
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest, props: Params) {
     prisma.caseReportFinal.findMany({ where: { reportId }, orderBy: { version: "desc" } }),
     reviewInfo(l.who.actor, l.report),
     finalisePolicy(l.who.actor, l.report),
-    prisma.caseReportComment.count({ where: { reportId, parentId: null, resolvedAt: null } }),
+    openCommentCount(reportId),
   ]);
   const finalExports = finals.length ? await prisma.caseReportExport.findMany({ where: { finalId: { in: finals.map((f) => f.id) } }, select: { finalId: true, format: true, sha256: true, evidenceItemId: true, sizeBytes: true } }) : [];
   const items = finalExports.length ? await prisma.evidenceItem.findMany({ where: { id: { in: finalExports.map((e) => e.evidenceItemId).filter((x): x is string => !!x) } }, select: { id: true, name: true } }) : [];

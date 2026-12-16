@@ -31,6 +31,11 @@ export async function reviewInfo(_actor: AuthActor, _report: ReportRef): Promise
   return null;
 }
 
+/** Open comment threads on the report (comments are Enterprise; Core has none). */
+export async function openCommentCount(_reportId: string): Promise<number> {
+  return 0;
+}
+
 /** Whether this user may finalise the report directly (without an approval). */
 export async function finalisePolicy(_actor: AuthActor, _report: ReportRef): Promise<{ allowed: true } | { allowed: false; reason: string }> {
   return { allowed: true };
