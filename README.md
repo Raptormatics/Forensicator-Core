@@ -5,7 +5,7 @@ Free, Self-Hosted Digital Forensics & Incident Response (DFIR) Platform
 </h3>
 
 <p align="center">
-Ingest evidence from memory, disk, network, Windows artifacts, and logs. Enrich it against threat intelligence, correlate it across hosts and cases, and report on it — all from one self-hosted app.
+Ingest evidence from memory, disk images, network captures, host artifacts, and logs. Keep it in a hashed, chain-of-custody Evidence Store, enrich it against threat intelligence, correlate it across hosts and cases, and write it up in a full report editor — all from one self-hosted app.
 </p>
 
 <picture>
@@ -22,12 +22,14 @@ Ingest evidence from memory, disk, network, Windows artifacts, and logs. Enrich 
 
 Forensicator Core:
 
-* Parses RAM dumps, PCAPs, raw log files, and Windows forensic artifacts (registry hives, Prefetch, $MFT, SRUM, Defender quarantine, and more) into structured, searchable findings — see Key Features below
+* Keeps every case's evidence files in an **Evidence Store** — uploaded or linked in place from an evidence server, hashed, with a chain of custody per file — and sends them to any analysis without re-uploading
+* Opens **disk images** (E01, raw, VMDK, VHD/VHDX, QCOW2) without mounting them: verify, unlock BitLocker and LUKS, browse file systems, shadow copies and deleted NTFS files, and analyse a Windows, Linux or macOS installation as if the collector had run on it
+* Parses RAM dumps, PCAPs, raw log files, and Windows, Linux and macOS forensic artifacts (registry hives, Prefetch, $MFT, SRUM, Defender quarantine, shell histories, launch agents, and more) into structured, searchable findings — see Key Features below
 * Enriches indicators automatically against VirusTotal, AbuseIPDB, OTX, URLhaus, ThreatFox, and MalwareBazaar
 * Groups related investigations, hosts, and findings under Cases, with built-in incident-response playbooks
 * Builds a cross-investigation Host profile — finding counts, IOC hits, persistence events — every time a hostname shows up again
 * Correlates findings across uploads into a single narrative and relationship graph per case
-* Generates executive and technical reports (PDF, CSV, JSON, ZIP)
+* Writes case reports in the **Report Studio** — templates, live tables from the case's data, citations, revisions, AI drafting — and exports them to PDF, Word, HTML or Markdown with masking rules
 * Includes AI-assisted finding analysis (Ollama, OpenAI, Anthropic, or any OpenAI-compatible endpoint)
 * Ships with a signed, offline-capable update mechanism — online, offline `.fpk` package, or CLI
 
@@ -104,6 +106,25 @@ sudo ./deploy/uninstall.sh
 * **Built-in playbooks** — select an incident type on a case to apply a bundled response playbook
 * **Notes & bookmarks** — per-investigation/finding/evidence notes, and personal bookmarks for anything you want to get back to quickly
 * **Known-hash allowlisting** — link an NSRL-style known-good hash set to a case to cut down on noise
+* **Case closure & archive** — close a case with a disposition and summary to freeze its record, archive it out of the working lists, restore it any time
+
+### Evidence Store
+
+* **One store per case** — folders, resumable uploads of any size, and per-organization quotas across one or more storage drives
+* **Evidence locations** — link images and files where they already sit on a forensic file server (nothing copied, nothing counted against the quota), or copy them in
+* **Hashes and chain of custody** — every file gets MD5, SHA-1 and SHA-256, an optional expected-hash check, and a custody log of who added, previewed, downloaded, moved, sent or deleted it, from which IP address
+* **Send to analysis** — send a stored file to Log, PCAP, RAM or Investigation analysis, or a collector folder to Host Artifacts, through a read-only link instead of a copy
+* **Collector uploads** — what the collector sends to a case is kept in its store too, hashed and verified against the collection manifest
+
+### Disk Analysis
+
+* **Formats** — E01 (single or multi-segment), raw/dd and split raw, VMDK, VHD, VHDX, QCOW2; GPT, MBR, LVM (including volumes spanning partitions) and APFS containers; NTFS, ext2/3/4, FAT, exFAT, HFS+ and APFS file systems
+* **Verify** — check an E01's data against the hashes the acquisition tool stored in it, or record the data hash of any other image; acquisition details (examiner, case and evidence numbers, drive model and serial) shown from the E01
+* **Encrypted volumes** — unlock BitLocker (recovery password, password, or `.BEK` startup key) and LUKS1/LUKS2 (including Ubuntu's encrypted LVM); keys are kept only in memory, encrypted, for 12 hours, and never logged
+* **Disk explorer** — browse partitions, shadow copies and LVM/APFS volumes; full NTFS metadata (MFT record, `$FILE_NAME` times for timestomping checks, alternate data streams), inode and mode on ext and HFS+; hex/text preview; collect files or whole folders into the store with where they came from recorded
+* **Deleted files** — list and recover deleted files and folders from the NTFS MFT
+* **Analyse image** — copy out what the Windows, Linux or macOS collector would collect from that installation (or from a Windows shadow copy, optionally with every shadow copy's registry hives as historical hives) and send it to Host Artifacts and Log Analysis in one step
+* **Read-only and recorded** — nothing in an image is ever changed or run, and every verify, unlock, preview, collection and analysis is in the image's chain of custody
 
 ### Analysis Engines
 
@@ -123,10 +144,22 @@ Each of the following is its own upload type with independent background process
 * **Host Intelligence** — every host that's had data collected from it, rolled up across every investigation it's ever appeared in
 * **Correlation** — cross-upload correlation into a single narrative and relationship graph per case, with an optional AI-generated interpretation on top of the deterministic facts
 
-### Reporting & AI
+### Reporting (Report Studio)
 
-* Executive and technical reporting — PDF, CSV, JSON, ZIP
+* **Report editor** — a rich-text editor for written case reports: headings, lists, tables, images, page breaks, and a contents page in exports
+* **Templates** — incident report, forensic examination, executive summary, technical analysis, blank, plus incident documents: intake form, chain of custody record and evidence destruction certificate; in English or French
+* **Tables of case data** — insert the case's findings (or a summary by analysis and severity), timeline, IOCs, evidence register, analyses and chain of custody, refreshed from the case when you choose
+* **Citations** — cite findings, timeline events and evidence items; exports list the cited evidence with its hashes
+* **Revisions** — autosave, immutable revisions with descriptions, restore an older one as the newest
+* **AI drafting** — draft the section you're in from the case's own data, with real citations, using the AI provider configured for the instance; previewed before it's inserted, and the revision is marked AI-assisted
+* **Export** — PDF, Word (`.docx`), HTML and Markdown, with a cover page and draft marking; **masking rules** (per case or organization) replace usernames, IPs, hostnames or any pattern in the export, with a preview of every replacement
+* **Finalise** — lock a report as final: its PDF and Word files are stored in the case's Evidence Store with a hash, and each cited evidence item's chain of custody records that it was cited
+* **Data exports** — case data as CSV, JSON or ZIP
+
+### AI
+
 * AI-assisted analysis — per-finding verdicts and case correlation narratives from a local (Ollama) or commercial LLM (OpenAI, Anthropic, or any OpenAI-compatible endpoint)
+* AI report drafting in the Report Studio, with the same providers
 
 ### Platform
 
@@ -219,7 +252,7 @@ Every update is preceded by a database backup; a failed post-update health check
 | Is the app running? | `systemctl status forensicator` |
 | Is the background worker running? | `systemctl status forensicator-workers` |
 | App logs | `journalctl -u forensicator -f` |
-| Worker logs (reports, enrichment) | `journalctl -u forensicator-workers -f` |
+| Worker logs (reports, enrichment, evidence jobs) | `journalctl -u forensicator-workers -f` |
 | First-boot setup logs (secrets/DB/migrations) | `journalctl -u forensicator-firstboot` |
 | Is the app healthy? | `curl http://localhost:3000/api/health` — `{"status":"ok"}` means the app can reach Postgres |
 | Restart after a config change | `sudo systemctl restart forensicator` |
