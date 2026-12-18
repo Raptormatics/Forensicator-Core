@@ -5,7 +5,7 @@ import { readQuestion } from "./access";
 import { SOURCE_IDS } from "./sources";
 import { getAiConfig } from "@/lib/settings/system";
 import { analystPolicy } from "./policy";
-import { isExternal } from "./run";
+import { isExternalAi } from "@/lib/ai/provider";
 import { enqueueAnswer } from "@/lib/jobs/ai-analyst-worker";
 
 /** The question, checked against the AI settings and (Enterprise) the organization's AI policy. */
@@ -14,7 +14,7 @@ export async function checkAsk(actor: Parameters<typeof analystPolicy>[0], organ
   if (!ai.enabled) return NextResponse.json({ error: "AI is not set up: an administrator can set it up in Settings → AI Analysis." }, { status: 409 });
   const q = readQuestion(body, SOURCE_IDS);
   if (q instanceof NextResponse) return q;
-  const policy = await analystPolicy(actor, { organizationId, provider: ai.provider, external: isExternal(ai.provider) });
+  const policy = await analystPolicy(actor, { organizationId, provider: ai.provider, external: isExternalAi(ai) });
   if (!policy.allowed) return NextResponse.json({ error: policy.reason ?? "Your organization's AI policy does not allow you to ask questions." }, { status: 403 });
   if (policy.sources) {
     const refused = q.sources.filter((s) => !policy.sources!.includes(s as never));

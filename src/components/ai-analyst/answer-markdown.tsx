@@ -14,7 +14,7 @@ const KIND_LABEL: Record<string, string> = {
   ram_process: "RAM process", ram_connection: "RAM connection", pcap_conversation: "PCAP conversation", pcap_dns: "DNS query",
   host_autorun: "Autorun", host_prefetch: "Prefetch", host_amcache: "Amcache", host_shimcache: "Shimcache", host_bam: "BAM",
 };
-export const kindLabel = (k: string) => KIND_LABEL[k] ?? k;
+export const kindLabel = (k: string) => KIND_LABEL[k] ?? k.replace(/^host_/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 function Cite({ id, c }: { id: string; c: Citation | undefined }) {
   const cls = "mx-0.5 inline-flex items-center rounded border px-1 py-px font-mono text-[10px] leading-none align-[1px]";

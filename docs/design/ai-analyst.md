@@ -16,7 +16,10 @@ asks a question (typed, or an edited suggested prompt). The answer cites the rec
    rows a step). The model never reaches the database. Each row gets a citation id. Large results are
    summarised over every match, not cut off at the first rows: log events are grouped by pattern
    (failures and logons first, common and rare) with counts and dates; startup items list Run keys
-   before services. Every log question also gets a logon table counted in SQL from sshd's own lines
+   before services. Host artifacts of every type (`host-artifacts.ts`) are read through one query and
+   sorted into ten categories, entries the parsers flagged first; of a type with over 20,000 entries
+   the newest are ranked, and the model is told. Network conversations are added up per client and
+   server, with the interval between connections. Every log question also gets a logon table counted in SQL from sshd's own lines
    and Windows 4624/4625 events, with any success within an hour of a failure.
 4. **Source analysts.** Only when the evidence exceeds 45,000 characters: one call per step writes
    cited notes. Local models read far faster than they write, so one long prompt is preferred.
@@ -24,6 +27,9 @@ asks a question (typed, or an edited suggested prompt). The answer cites the rec
    searches and sources that were not selected, so "not found" and "not read" stay distinct.
 
 Plain completions are used rather than native tool calling, so every configured provider works.
+
+`completePlan` also widens plans that are too narrow: a host-artifact plan of one or two categories
+gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
 
 ## Rules the code keeps
 
@@ -36,6 +42,10 @@ Plain completions are used rather than native tool calling, so every configured 
   not fit, so `contextTokensFor` assumes that, not the usual 3.5 to 4.
 - **Long answers** are streamed from Ollama: Node's fetch gives up after 5 minutes of silence.
 - **Dates.** A collector finding's date is its import time: labelled "recorded", never filtered on.
+- **Rule findings are leads.** Prompts say what is normal on a healthy Windows; small models otherwise
+  repeat a rule's title as a verdict.
+- **Where data goes.** `isExternalAi` decides from the address, not the provider's name: an
+  OpenAI-compatible service may be on the next desk or on the internet.
 - **Access** follows the case: other organizations' cases are not found, read-only roles can read but
   not ask, closed cases accept no questions. Everyone with access to a case sees its conversations.
 - **Audit.** Each answer logs the provider, model, plan and the ids of every record retrieved for it.
@@ -45,7 +55,7 @@ Plain completions are used rather than native tool calling, so every configured 
 
 Core has the whole feature. `src/lib/ai-analyst/policy.ts` is the overlay's slot for governance:
 who may ask, which sources may go to which provider, and masking before data reaches a cloud model.
-None of that is built yet. Other Enterprise candidates: shared prompt library, questions across
+None of that is built yet (read-only roles are enforced by the overlay's `requireAuth`). Other Enterprise candidates: shared prompt library, questions across
 cases, scheduled questions.
 
 The worker starts on first use because the overlay replaces `instrumentation.ts`. The overlay also
@@ -53,5 +63,13 @@ replaces the sidebar, the case page and the case DELETE route: changes there are
 
 ## Not built
 
-Masking for cloud providers, saved custom prompts, sending an answer to Report Studio, bookmarks,
-streaming, and the remaining host artifacts (MFT, USN, SRUM, LNK, Jump Lists, browser and others).
+Masking for cloud providers, a cancel button, saved custom prompts, sending an answer to Report
+Studio, bookmarks, and showing the answer as it is written.
+
+## Signing in with a ChatGPT or Gemini account
+
+Looked at on 2026-12-18 and not built. Google forbids other software from using Gemini account
+sign-in. OpenAI offers "Sign in with ChatGPT" to selected commercial partners (waitlist) and to open
+source apps; its pages don't say whether a source-available (BSL) product counts. The open source
+flow returns to 127.0.0.1 on the user's own computer, and credentials may not be shared, so one
+person's plan could not serve everyone on a Forensicator server. Use API keys.

@@ -4,7 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { getAiConfig } from "@/lib/settings/system";
-import { generateAiCompletion, AiProviderError } from "@/lib/ai/provider";
+import { generateAiCompletion, isExternalAi, AiProviderError } from "@/lib/ai/provider";
 import { loadReport, currentContent } from "@/lib/report-studio/access";
 import { loadCaseData } from "@/lib/report-studio/case-data";
 import { caseFacts, draftPrompt, parseDraft } from "@/lib/report-studio/ai-draft";
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest, props: Params) {
   return NextResponse.json({
     enabled: ai.enabled, provider: PROVIDER_NAME[ai.provider] ?? ai.provider, model: ai.model,
     // Where case data goes: a local Ollama stays in your network; the others are cloud services.
-    external: ai.provider !== "ollama" && ai.provider !== "openai_compatible",
+    external: isExternalAi(ai),
     host: ai.provider === "ollama" || ai.provider === "openai_compatible" ? ai.host : null,
   });
 }

@@ -24,6 +24,7 @@ const RULES = [
   "- Cite the evidence: after each claim put the ids of the rows it rests on in square brackets, e.g. [L3] or [P2, C5]. Use only ids that appear in the evidence.",
   "- \"recorded\" on a finding is when Forensicator imported it, NOT when the activity happened: never use it as an event time. Use times inside the evidence rows, \"first\"/\"last\" times, and timeline or log times.",
   "- Check which program wrote a log line (proc …) before believing its text: an application's own log can quote or print other log lines, test data or search results. An SSH logon is reported by sshd, not by a web application or a package manager.",
+  "- A finding or a \"flagged\" or \"rules\" mark is a lead from an automatic rule, not proof, and several of the same rule are still one lead. Call something malicious only when independent evidence agrees (an unusual path, a suspicious command, a bad destination, a detection by name); otherwise say what would settle it. On a healthy Windows, executable private memory is normal in antivirus (MsMpEng.exe), browsers and .NET programs, and the parents of csrss, wininit, winlogon and explorer have always exited.",
   "- Name an attack only when the rows meet its definition: brute force is many failures against an account or from one source in a short time, and a failed logon at a local console (tty) is not remote. A few mistyped passwords by the usual user are normal.",
   "- Separate what the evidence shows from your interpretation. Say how confident you are and why.",
   "- If the evidence does not answer part of the question, say so plainly and say what data would.",
@@ -46,6 +47,7 @@ export function planPrompt(o: { question: string; manifest: string; selected: So
     "",
     "FILTERS each step may use (all optional):",
     "- kind: the sub-type, where the source lists kinds (findings also accept investigation | host | log | pcap | ram)",
+    "- kind for host artifacts: persistence (startup items, tasks, services, cron), execution (what ran), files (created, deleted, opened), web (browser visits and downloads), commands (shell and PowerShell history), accounts, network, detections (antivirus), devices (USB), system; or one type by name, e.g. browser_download, scheduled_task_action, mft",
     "- host: part of a host name",
     "- text: words to search for (one short term works best, e.g. a process, domain or keyword)",
     "- ip, user, process: exact IP; part of an account name; part of a process name or command line",
@@ -122,12 +124,17 @@ export function completePlan(plan: Plan, available: SourceId[]): Plan {
   const added = available.filter((s) => !plan.steps.some((x) => x.source === s))
     .map((source) => ({ source, filters: filtersFor(source), why: "selected by the analyst", added: true }));
   // A single RAM or PCAP step limited to one kind hides the other half (a process's connections).
-  const steps = plan.steps.map((s) => {
+  const steps: PlanStep[] = plan.steps.map((s) => {
     if ((s.source !== "ram" && s.source !== "pcap") || plan.steps.filter((x) => x.source === s.source).length > 1) return s;
     const { kind: _kind, ...filters } = s.filters;
     return { ...s, filters };
   });
-  return { ...plan, steps: [...steps, ...added] };
+  // Host artifacts asked for by one or two categories only: also a sweep of them all, or a question
+  // about a compromise is answered from, say, the configuration files alone.
+  const hostSteps = steps.filter((s) => s.source === "host");
+  const sweep: PlanStep[] = hostSteps.length > 0 && hostSteps.length <= 2 && hostSteps.every((s) => s.filters.kind)
+    ? [{ source: "host", filters: on, why: "the most notable of every type", added: true }] : [];
+  return { ...plan, steps: [...steps, ...sweep, ...added] };
 }
 
 export function parsePlan(reply: string, available: SourceId[]): Plan {

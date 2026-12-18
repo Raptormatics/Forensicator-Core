@@ -17,7 +17,7 @@ export type AiProviderConfig = {
   provider: AiProvider;
   /**
    * Ollama: base URL of the Ollama daemon (e.g. http://localhost:11434).
-   * openai_compatible: base URL of the OpenAI-shaped API (no trailing /v1).
+   * openai_compatible: base URL of the OpenAI-shaped API, with or without its version (see chatUrl).
    * azure_openai: the FULL chat-completions URL for your deployment,
    *   including ?api-version=... (Azure's URL shape is deployment-based,
    *   not model-based, so there's no clean way to derive it from a plain
@@ -31,7 +31,7 @@ export type AiProviderConfig = {
 };
 
 export class AiProviderError extends Error {
-  constructor(message: string, public readonly cause?: unknown) {
+  constructor(message: string, public readonly cause?: unknown, /** HTTP status, when the service answered. */ public readonly status?: number) {
     super(message);
     this.name = "AiProviderError";
   }
@@ -67,54 +67,32 @@ export async function generateAiCompletion(
 
     case "openai":
     case "openai_compatible": {
-      const base = (config.provider === "openai" ? OPENAI_BASE : config.host).replace(/\/+$/, "");
       if (!config.apiKey) throw new AiProviderError(`An API key is required for the "${config.provider}" provider.`);
-      const data = await postJson(`${base}/v1/chat/completions`, timeoutMs, {
-        Authorization: `Bearer ${config.apiKey}`,
-      }, {
-        model: config.model,
-        messages: [{ role: "user", content: prompt }],
-        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
-        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
-      });
-      const content = data?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || !content.trim()) {
-        throw new AiProviderError("OpenAI-compatible API returned no completion text.");
-      }
-      return content;
+      const url = chatUrl(config.provider === "openai" ? OPENAI_BASE : config.host);
+      return chatCompletion(url, { Authorization: `Bearer ${config.apiKey}` }, { model: config.model }, prompt, timeoutMs, opts, { own: config.provider === "openai", headroom: isExternalAi(config) });
     }
 
     case "azure_openai": {
       if (!config.host) throw new AiProviderError("azure_openai requires the full deployment chat-completions URL in the host field.");
       if (!config.apiKey) throw new AiProviderError("An API key is required for the \"azure_openai\" provider.");
-      const data = await postJson(config.host, timeoutMs, {
-        "api-key": config.apiKey,
-      }, {
-        messages: [{ role: "user", content: prompt }],
-        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
-        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
-      });
-      const content = data?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || !content.trim()) {
-        throw new AiProviderError("Azure OpenAI returned no completion text.");
-      }
-      return content;
+      return chatCompletion(config.host, { "api-key": config.apiKey }, {}, prompt, timeoutMs, opts, { own: true, headroom: true });
     }
 
     case "anthropic": {
       if (!config.apiKey) throw new AiProviderError("An API key is required for the \"anthropic\" provider.");
-      const base = (config.host || ANTHROPIC_BASE).replace(/\/+$/, "");
+      // Not config.host: the setting still holds the last Ollama address.
+      const base = ANTHROPIC_BASE;
       const data = await postJson(`${base}/v1/messages`, timeoutMs, {
         "x-api-key": config.apiKey,
         "anthropic-version": "2023-06-01",
       }, {
         model: config.model,
-        max_tokens: opts.maxTokens ?? 1024,
+        max_tokens: opts.maxTokens ? opts.maxTokens + REASONING_TOKENS : 1024,
         messages: [{ role: "user", content: prompt }],
       });
       const text = Array.isArray(data?.content) ? data.content.filter((b: { type?: string }) => b?.type === "text").map((b: { text?: string }) => b.text ?? "").join("") : undefined;
       if (typeof text !== "string" || !text.trim()) {
-        throw new AiProviderError("Anthropic returned no completion text.");
+        throw new AiProviderError(data?.stop_reason === "max_tokens" ? `${config.model} used its whole reply allowance without writing an answer.` : "Anthropic returned no completion text.");
       }
       return text;
     }
@@ -126,33 +104,95 @@ export async function generateAiCompletion(
   }
 }
 
+/** The chat endpoint of an OpenAI-shaped service: most take /v1 after the host; an address that
+ *  already names its version (Gemini's …/v1beta/openai) is used as it is. */
+export function chatUrl(host: string): string {
+  const base = host.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+  return /\/v\d\w*(\/|$)/.test(new URL(base).pathname) ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+}
+
+/**
+ * Whether case data sent to this provider leaves the network: shown before anything is sent. An
+ * OpenAI-compatible service may be LM Studio on the next desk or a cloud one, so its address decides.
+ */
+export function isExternalAi(config: Pick<AiProviderConfig, "provider" | "host" | "model">): boolean {
+  if (config.provider !== "ollama" && config.provider !== "openai_compatible") return true;
+  // Ollama runs these on ollama.com, through the local server.
+  if (config.provider === "ollama" && /[:-]cloud$/.test(config.model)) return true;
+  let host: string;
+  try { host = new URL(config.host).hostname.toLowerCase().replace(/^\[|\]$/g, ""); } catch { return true; }
+  if (!host.includes(".") && !host.includes(":")) return false; // localhost, a container or a local name
+  if (/\.(local|lan|internal|intranet|home|corp|localdomain|home\.arpa)$/.test(host)) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d/.test(host)) return false;
+  return !/^(::1|f[cd][0-9a-f]{2}:|fe80:)/.test(host);
+}
+
+/** Cloud models' hidden reasoning counts towards the reply limit: a limit meant for the answer
+ *  needs this much room on top, or the answer comes back empty. */
+const REASONING_TOKENS = 4000;
+
+/** One question to an OpenAI-shaped chat API. `own`: OpenAI's models (also on Azure), which take
+ *  max_completion_tokens. */
+async function chatCompletion(url: string, headers: Record<string, string>, model: object, prompt: string, timeoutMs: number, opts: { json?: boolean; maxTokens?: number }, service: { own: boolean; headroom: boolean }): Promise<string> {
+  const limit = opts.maxTokens ? opts.maxTokens + (service.headroom ? REASONING_TOKENS : 0) : undefined;
+  const body = (name: string, json: boolean) => ({
+    ...model, messages: [{ role: "user", content: prompt }],
+    ...(limit ? { [name]: limit } : {}), ...(json ? { response_format: { type: "json_object" } } : {}),
+  });
+  let name = service.own ? "max_completion_tokens" : "max_tokens", json = !!opts.json;
+  let data: any;
+  for (let tries = 0; ; tries++) {
+    try { data = await postJson(url, timeoutMs, headers, body(name, json)); break; }
+    catch (e) {
+      // Newer models take only max_completion_tokens, older services only max_tokens; some have no
+      // JSON mode (the prompt asks for JSON anyway).
+      const m = e instanceof AiProviderError && e.status === 400 ? e.message : "";
+      if (tries < 2 && /max_(completion_)?tokens/.test(m)) name = name === "max_tokens" ? "max_completion_tokens" : "max_tokens";
+      else if (tries < 2 && json && /response_format|json/i.test(m)) json = false;
+      else throw e;
+    }
+  }
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new AiProviderError(choice?.finish_reason === "length" ? "The model used its whole reply allowance on reasoning and wrote no answer. Ask for less at once, or use another model."
+      : choice?.finish_reason === "content_filter" ? "The AI service's content filter blocked the answer." : "The AI service returned no completion text.");
+  }
+  return content;
+}
+
 async function postJson(
   url: string,
   timeoutMs: number,
   headers: Record<string, string>,
   body: unknown
 ): Promise<any> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    throw new AiProviderError(`Could not reach ${url}. Check the host/endpoint configuration in Settings.`, err);
-  } finally {
-    clearTimeout(timeout);
+  const until = Date.now() + timeoutMs;
+  for (let tries = 0; ; tries++) {
+    let res: Response, text: string;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(Math.max(1, until - Date.now())),
+      });
+      text = await res.text();
+    } catch (err) {
+      if (Date.now() >= until) throw new AiProviderError(`${new URL(url).host} did not finish within ${Math.max(1, Math.round(timeoutMs / 60_000))} minutes.`, err);
+      throw new AiProviderError(`Could not reach ${url}. Check the host/endpoint configuration in Settings.`, err);
+    }
+    if (res.ok) {
+      try { return JSON.parse(text); } catch (err) { throw new AiProviderError(`${url} did not answer with JSON. Check the address in Settings.`, err); }
+    }
+    // Rate limits (free plans allow a few requests a minute) and brief outages: wait and try again.
+    const wait = Math.min(60, Number(res.headers.get("retry-after")) || 10 * 2 ** tries) * 1000;
+    if ([429, 502, 503, 529].includes(res.status) && tries < 3 && Date.now() + wait < until && !/insufficient_quota|billing/i.test(text)) {
+      await new Promise((r) => setTimeout(r, wait));
+      continue;
+    }
+    throw new AiProviderError(`${url} returned ${res.status} ${res.statusText}: ${text.slice(0, 500)}`, undefined, res.status);
   }
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new AiProviderError(`${url} returned ${res.status} ${res.statusText}: ${text.slice(0, 500)}`);
-  }
-  return res.json();
 }
 
 /** Cheap reachability probe used by the Settings > AI page's "Test Connection". */

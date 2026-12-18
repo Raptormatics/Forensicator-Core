@@ -30,7 +30,7 @@ Forensicator Core:
 * Builds a cross-investigation Host profile — finding counts, IOC hits, persistence events — every time a hostname shows up again
 * Correlates findings across uploads into a single narrative and relationship graph per case
 * Writes case reports in the **Report Studio** — templates, live tables from the case's data, citations, revisions, AI drafting — and exports them to PDF, Word, HTML or Markdown with masking rules
-* Includes AI-assisted finding analysis (Ollama, OpenAI, Anthropic, or any OpenAI-compatible endpoint)
+* Answers questions about a case with the **AI Analyst**, and analyses single findings, with a local or hosted model (Ollama, OpenAI, Anthropic, or any OpenAI-compatible endpoint)
 * Ships with a signed, offline-capable update mechanism — online, offline `.fpk` package, or CLI
 
 ---
@@ -158,6 +158,7 @@ Each of the following is its own upload type with independent background process
 
 ### AI
 
+* **AI Analyst** — ask questions about a case in plain language. A planner picks what to read from the findings, timeline, logs, memory, network captures and host artifacts you select, and the answer cites the records it rests on. Twelve suggested prompts to start from, follow-up questions, and answers you can save as case notes or tasks
 * AI-assisted analysis — per-finding verdicts and case correlation narratives from a local (Ollama) or commercial LLM (OpenAI, Anthropic, or any OpenAI-compatible endpoint)
 * AI report drafting in the Report Studio, with the same providers
 

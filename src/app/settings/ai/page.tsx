@@ -13,7 +13,7 @@ import {
 const PROVIDERS = [
   { value: "ollama", label: "Ollama (local / self-hosted)" },
   { value: "openai", label: "OpenAI" },
-  { value: "openai_compatible", label: "OpenAI-compatible (LM Studio, vLLM, etc.)" },
+  { value: "openai_compatible", label: "OpenAI-compatible (Gemini, LM Studio, vLLM, etc.)" },
   { value: "azure_openai", label: "Azure OpenAI / Microsoft Copilot" },
   { value: "anthropic", label: "Anthropic" },
 ] as const;
@@ -300,6 +300,9 @@ export default function AiSettingsPage() {
               }
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-200 placeholder:text-zinc-600 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500/30 disabled:opacity-60"
             />
+            {settings.aiProvider === "openai_compatible" && (
+              <p className="mt-1 text-xs text-zinc-500">For Google Gemini: https://generativelanguage.googleapis.com/v1beta/openai with a key from Google AI Studio. A service on the internet receives the case data you send it.</p>
+            )}
           </div>
         ) : null}
 

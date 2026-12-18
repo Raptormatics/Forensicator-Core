@@ -11,6 +11,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { loadCaseData, SOURCE_LABEL, type CaseData } from "@/lib/report-studio/case-data";
 import { severityRank } from "@/lib/severity";
+import { HOST_CATEGORIES, hostKinds, kindSummary, searchHost } from "./host-artifacts";
 
 export type SourceId = "findings" | "timeline" | "iocs" | "notes" | "logs" | "ram" | "pcap" | "host";
 
@@ -24,7 +25,7 @@ export const SOURCE_INFO: Record<SourceId, { label: string; description: string;
   logs: { label: "Log events", description: "Parsed log events: source app, users, processes, command lines, addresses." },
   ram: { label: "RAM", description: "Processes and network connections from memory images.", kinds: ["processes", "connections"] },
   pcap: { label: "PCAP", description: "Network conversations and DNS queries from captures.", kinds: ["conversations", "dns"] },
-  host: { label: "Host artifacts", description: "Execution and persistence artifacts: Prefetch, autoruns, Amcache, Shimcache, BAM.", kinds: ["autoruns", "prefetch", "amcache", "shimcache", "bam"] },
+  host: { label: "Host artifacts", description: "Everything parsed from Windows, Linux and macOS collections: what ran, what starts by itself, files, browser activity, commands typed, accounts, connections, antivirus detections.", kinds: [...HOST_CATEGORIES] },
 };
 
 /** What the planner may ask a source for. Every field is optional; unknown ones are ignored. */
@@ -109,8 +110,7 @@ const byHost = <T extends { hostname: string | null }>(list: T[], host?: string)
 export async function caseManifest(ctx: CaseContext): Promise<Manifest> {
   const [data, up] = await Promise.all([ctx.caseData(), uploads(ctx.caseId)]);
   const logIds = up.log.map((u) => u.id), ramIds = up.ram.map((u) => u.id), pcapIds = up.pcap.map((u) => u.id), hostIds = up.host.map((u) => u.id);
-  const hostFile = { file: { uploadId: { in: hostIds } } };
-  const [logCount, logApps, logSpan, procs, conns, convs, dns, autoruns, prefetch, amcache, shimcache, bam] = await Promise.all([
+  const [logCount, logApps, logSpan, procs, conns, convs, dns, kinds] = await Promise.all([
     logIds.length ? prisma.logEvent.count({ where: { uploadId: { in: logIds } } }) : 0,
     logIds.length ? prisma.logEvent.groupBy({ by: ["sourceApp"], where: { uploadId: { in: logIds } }, _count: true, orderBy: { _count: { sourceApp: "desc" } }, take: 8 }) : [],
     logIds.length ? prisma.logEvent.aggregate({ where: { uploadId: { in: logIds } }, _min: { timestamp: true }, _max: { timestamp: true } }) : null,
@@ -118,11 +118,7 @@ export async function caseManifest(ctx: CaseContext): Promise<Manifest> {
     ramIds.length ? prisma.ramNetworkConnection.count({ where: { uploadId: { in: ramIds } } }) : 0,
     pcapIds.length ? prisma.pcapConversation.count({ where: { uploadId: { in: pcapIds } } }) : 0,
     pcapIds.length ? prisma.pcapDnsQuery.count({ where: { uploadId: { in: pcapIds } } }) : 0,
-    hostIds.length ? prisma.autorunEntry.count({ where: hostFile }) : 0,
-    hostIds.length ? prisma.prefetchEntry.count({ where: hostFile }) : 0,
-    hostIds.length ? prisma.amcacheEntry.count({ where: hostFile }) : 0,
-    hostIds.length ? prisma.shimcacheEntry.count({ where: hostFile }) : 0,
-    hostIds.length ? prisma.bamEntry.count({ where: hostFile }) : 0,
+    hostKinds(hostIds),
   ]);
   const sev = (list: { severity: string }[]) => {
     const c: Record<string, number> = {};
@@ -131,7 +127,7 @@ export async function caseManifest(ctx: CaseContext): Promise<Manifest> {
   };
   const findings = data.findings.filter((f) => f.status !== "false_positive");
   const bySource = Object.entries(findings.reduce<Record<string, number>>((a, f) => ((a[SOURCE_LABEL[f.source]] = (a[SOURCE_LABEL[f.source]] ?? 0) + 1), a), {})).map(([k, v]) => `${v} ${k}`).join(", ");
-  const hostTotal = autoruns + prefetch + amcache + shimcache + bam;
+  const hostTotal = kinds.reduce((a, k) => a + k.n, 0);
   const m = (id: SourceId, count: number, summary: string): SourceManifest => ({ id, label: SOURCE_INFO[id].label, available: count > 0, count, summary });
   const tl = data.timeline;
   return {
@@ -146,7 +142,7 @@ export async function caseManifest(ctx: CaseContext): Promise<Manifest> {
       m("logs", logCount, logCount ? `${up.log.length} uploads; apps ${logApps.map((a) => `${a.sourceApp} (${a._count})`).join(", ")}; ${day(logSpan?._min.timestamp)} to ${day(logSpan?._max.timestamp)} UTC` : ""),
       m("ram", procs + conns, procs + conns ? `${up.ram.length} images: ${procs} processes, ${conns} connections` : ""),
       m("pcap", convs + dns, convs + dns ? `${up.pcap.length} captures: ${convs} conversations, ${dns} DNS names` : ""),
-      m("host", hostTotal, hostTotal ? `${up.host.length} collections: ${autoruns} autoruns, ${prefetch} Prefetch, ${amcache} Amcache, ${shimcache} Shimcache, ${bam} BAM` : ""),
+      m("host", hostTotal, hostTotal ? `${up.host.length} collections: ${kindSummary(kinds, 4)}` : ""),
     ],
   };
 }
@@ -160,7 +156,7 @@ export function manifestText(m: Manifest, selected: SourceId[]): string {
   return lines.join("\n");
 }
 
-export type StepResult = { label: string; lines: string[]; rows: number; total: number | null; note?: string; /** Counts over every matching row, when only some are shown. */ overview?: string[] };
+export type StepResult = { label: string; lines: string[]; rows: number; total: number | null; note?: string; /** Counts over every matching row, when only some are shown. */ overview?: string[]; /** Matching rows the shown ones stand for, when similar ones are folded together. */ covered?: number };
 
 /** Runs one planned step: bounded rows from one source, each line starting with its citation id. */
 export async function retrieve(ctx: CaseContext, source: SourceId, f: Filters, book: RefBook): Promise<StepResult> {
@@ -277,6 +273,9 @@ async function findingDigests(ids: string[], perFinding: number): Promise<Map<st
 /** Words that mark a log line worth seeing even when rare: failures, logons, changes to accounts. */
 const ALARM = "fail|denied|invalid|refused|unauthori[sz]ed|accepted |logon|logged on|new user|useradd|usermod|passwd|blocked|malware|threat|encodedcommand|downloadstring|service was installed|log was cleared";
 
+/** A program's own output that contains an sshd line (test data, a search result…). */
+const quotesSshd = (process: string | null, text: string) => !!process && !/^sshd/i.test(process) && /sshd(-session)?\[\d+\]:/.test(text);
+
 async function logs(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
   const list = byHost(up.log, f.host);
   if (!list.length) return { label: "Log events", lines: [], rows: 0, total: 0, note: f.host ? `No log uploads for host "${f.host}".` : "No log uploads." };
@@ -288,9 +287,10 @@ async function logs(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
   if (to) cond.push(Prisma.sql`"timestamp" <= ${to}`);
   if (f.user) cond.push(Prisma.sql`username ILIKE ${like(f.user)}`);
   if (f.process) cond.push(Prisma.sql`(process ILIKE ${like(f.process)} OR command_line ILIKE ${like(f.process)})`);
-  if (f.kind) cond.push(Prisma.sql`(source_app ILIKE ${like(f.kind)} OR event_type ILIKE ${like(f.kind)})`);
+  // "log" or "event" is not a type: it would match syslog and hide the rest.
+  if (f.kind && !/^(logs?|events?|log[_ ]events?|all|any)$/i.test(f.kind)) cond.push(Prisma.sql`(source_app ILIKE ${like(f.kind)} OR event_type ILIKE ${like(f.kind)})`);
   if (f.ip) cond.push(Prisma.sql`(src_ip = ${f.ip} OR dst_ip = ${f.ip})`);
-  if (f.text) { const t = like(f.text); cond.push(Prisma.sql`(message ILIKE ${t} OR command_line ILIKE ${t} OR url ILIKE ${t} OR file_path ILIKE ${t} OR event_type ILIKE ${t} OR raw ILIKE ${t})`); }
+  for (const w of words(f.text)) { const t = like(w); cond.push(Prisma.sql`(message ILIKE ${t} OR command_line ILIKE ${t} OR url ILIKE ${t} OR file_path ILIKE ${t} OR event_type ILIKE ${t} OR raw ILIKE ${t})`); }
   const where = Prisma.join(cond, " AND ");
   const [{ n }] = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM log_events WHERE ${where}`;
 
@@ -331,6 +331,7 @@ async function logs(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
       e.srcIp && `src ${e.srcIp}${e.srcPort ? `:${e.srcPort}` : ""}`, e.dstIp && `dst ${e.dstIp}${e.dstPort ? `:${e.dstPort}` : ""}`, e.process && `proc ${e.process}`,
       e.commandLine && `cmd ${clip(e.commandLine, 300)}`, e.filePath && `file ${clip(e.filePath, 160)}`, e.url && `url ${clip(e.url, 160)}`, e.hashSha256 && `sha256 ${e.hashSha256}`,
       e.message ? clip(e.message, 260) : !e.commandLine && clip(e.raw, 260),
+      quotesSshd(e.process, e.message ?? e.raw) && `NOT AN SSH EVENT: ${e.process} printed this text, it was not logged by sshd`,
       s && s.n > 1 && `x${s.n}, last ${day(s.last)}`].filter(Boolean);
     return `[${id}] ${parts.join(" | ")}`;
   });
@@ -339,7 +340,7 @@ async function logs(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
     overview = [...(await logons(list, from, to, book)), ...(overview ?? [])];
   }
   const note = f.host && list.some((u) => !u.hostname) ? `some of these logs have no host recorded and may not be from ${f.host}: do not attribute them to it` : undefined;
-  return { label: "Log events", lines, rows: lines.length, total: n, overview, note };
+  return { label: "Log events", lines, rows: lines.length, total: n, overview, note, covered: ids.reduce((a, id) => a + (similar.get(id)?.n ?? 1), 0) };
 }
 
 /**
@@ -390,148 +391,176 @@ async function logons(list: Uploads["log"], from: Date | undefined, to: Date | u
   ];
 }
 
+/** Azure's own DNS, DHCP and health service, the same on every Azure machine: looks public, isn't. */
+const AZURE_PLATFORM = "168.63.129.16";
+
+/** An address outside private, loopback and multicast ranges. */
+function isPublic(ip: string | null | undefined): boolean {
+  if (!ip || ip === "*" || ip === "::" || !/[.:]/.test(ip)) return false;
+  if (ip.includes(":")) return !/^(::1$|f[cdef]|::ffff:(10|127|192\.168)\.)/i.test(ip);
+  if (ip === AZURE_PLATFORM) return false;
+  return !/^(0|10|127|22[4-9]|23\d|24\d|25[0-5])\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
+}
+
+const ODD_PROCESS = /\\(temp|tmp|public|programdata|downloads|perflogs)\\|\/(tmp|dev\/shm|var\/tmp)\/|-enc|frombase64|downloadstring|certutil|mimikatz|psexec|rclone|ngrok|powershell|wscript|cscript|mshta|rundll32|regsvr32/i;
+
 async function ram(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
   const list = byHost(up.ram, f.host);
-  if (!list.length) return { label: "RAM", lines: [], rows: 0, total: 0, note: "No memory images." };
+  if (!list.length) return { label: "RAM", lines: [], rows: 0, total: 0, note: f.host ? `No memory images for host "${f.host}".` : "No memory images." };
   const ids = list.map((u) => u.id);
   const hostOf = new Map(list.map((u) => [u.id, u.hostname ?? u.filename]));
+  const on = (id: string) => (list.length > 1 ? ` | ${hostOf.get(id)}` : "");
   const kinds = f.kind === "processes" || f.kind === "connections" ? [f.kind] : ["processes", "connections"];
-  const per = kinds.length === 2 ? Math.ceil(limit / 2) : limit;
-  const lines: string[] = [];
-  let total = 0;
+  const lines: string[] = [], overview: string[] = [];
+  let total = 0, covered = 0;
+  // An image holds a few hundred processes: all are read here, to name parents and rank them.
+  const [procs, conns, findings] = await Promise.all([
+    prisma.ramProcess.findMany({ where: { uploadId: { in: ids } }, orderBy: { createTime: "asc" }, take: 5000 }),
+    prisma.ramNetworkConnection.findMany({ where: { uploadId: { in: ids } }, take: 10000 }),
+    prisma.ramFinding.findMany({ where: { uploadId: { in: ids }, pid: { not: null } }, select: { uploadId: true, pid: true, title: true } }),
+  ]);
+  const key = (upload: string, pid: number | null) => `${upload}:${pid}`;
+  const byPid = new Map(procs.map((p) => [key(p.uploadId, p.pid), p]));
+  const outside = new Set(conns.filter((c) => isPublic(c.foreignAddr)).map((c) => key(c.uploadId, c.pid)));
+  const flagged = new Map<string, string[]>();
+  for (const x of findings) { const k = key(x.uploadId, x.pid); flagged.set(k, [...new Set([...(flagged.get(k) ?? []), x.title.replace(/\s*\(PID \d+\)/, "")])]); }
+  const term = (f.process ?? f.text ?? "").toLowerCase();
+  const from = date(f.from), to = date(f.to);
+  const within = (d: Date | null) => !(from || to) || (!!d && (!from || d >= from) && (!to || d <= to));
+  const named = (p: (typeof procs)[number] | undefined) => !!p && `${p.name} ${p.path ?? ""} ${p.commandLine ?? ""}`.toLowerCase().includes(term);
+
   if (kinds.includes("processes")) {
-    const t = f.process ?? f.text;
-    const where = { uploadId: { in: ids }, ...(t ? { OR: [{ name: ci(t) }, { path: ci(t) }, { commandLine: ci(t) }] } : {}) };
-    const [rows, n] = await Promise.all([prisma.ramProcess.findMany({ where, orderBy: [{ createTime: "asc" }], take: per }), prisma.ramProcess.count({ where })]);
-    total += n;
-    for (const p of rows) {
+    // Memory keeps 14 characters of a name: "backgroundTask" is backgroundTaskHost.exe.
+    const hit = procs.filter((p) => within(p.createTime) && (!term || named(p) || (p.name.length >= 14 && term.startsWith(p.name.toLowerCase())) || named(byPid.get(key(p.uploadId, p.ppid))))
+      && (!f.ip || conns.some((c) => c.uploadId === p.uploadId && c.pid === p.pid && (c.foreignAddr === f.ip || c.localAddr === f.ip))));
+    const score = (p: (typeof procs)[number]) => { const k = key(p.uploadId, p.pid); return (outside.has(k) ? 3 : 0) + (ODD_PROCESS.test(`${p.path ?? ""} ${p.commandLine ?? ""}`) ? 2 : 0) + (flagged.has(k) ? 2 : 0) + (term && named(p) ? 5 : 0); };
+    const shown = [...hit].sort((a, b) => score(b) - score(a)).slice(0, kinds.length === 2 ? Math.ceil(limit * 0.6) : limit);
+    total += hit.length; covered += shown.length;
+    for (const p of shown.sort((a, b) => (a.createTime?.getTime() ?? 0) - (b.createTime?.getTime() ?? 0))) {
+      const k = key(p.uploadId, p.pid), parent = byPid.get(key(p.uploadId, p.ppid));
       const id = book.add("P", { kind: "ram_process", id: p.id, label: `${p.name} (PID ${p.pid})`, detail: hostOf.get(p.uploadId) ?? null, href: `/ram-analysis/${p.uploadId}` });
-      lines.push(`[${id}] process ${p.name} pid ${p.pid}${p.ppid != null ? ` ppid ${p.ppid}` : ""} | ${hostOf.get(p.uploadId)}${p.createTime ? ` | started ${day(p.createTime)}` : ""}${p.exitTime ? ` | exited ${day(p.exitTime)}` : ""}${p.path ? ` | ${clip(p.path, 160)}` : ""}${p.commandLine ? ` | cmd ${clip(p.commandLine, 300)}` : ""}`);
+      lines.push(`[${id}] process ${p.name} pid ${p.pid} | parent ${parent ? `${parent.name} pid ${parent.pid}` : `pid ${p.ppid ?? "?"}, no longer running`}${p.createTime ? ` | started ${day(p.createTime)}` : ""}${p.exitTime ? ` | exited ${day(p.exitTime)}` : ""}${p.path ? ` | ${clip(p.path, 160)}` : ""}${p.commandLine ? ` | cmd ${clip(p.commandLine, 260)}` : ""}${outside.has(k) ? " | has outside connections" : ""}${flagged.has(k) ? ` | rules: ${clip(flagged.get(k)!.join("; "), 160)}` : ""}${on(p.uploadId)}`);
+    }
+    if (hit.length > shown.length) {
+      const rest = new Set(shown.map((p) => p.id)), names = new Map<string, number>();
+      for (const p of hit) if (!rest.has(p.id)) names.set(p.name, (names.get(p.name) ?? 0) + 1);
+      overview.push(`${hit.length} PROCESSES MATCH; listed first are those with outside connections, rule findings or unusual paths and commands. The others, by name: ${clip([...names].sort((a, b) => b[1] - a[1]).map(([n, c]) => (c > 1 ? `${n} x${c}` : n)).join(", "), 1200)}`);
     }
   }
   if (kinds.includes("connections")) {
-    const t = f.process ?? (f.ip ? undefined : f.text);
-    const where = {
-      uploadId: { in: ids },
-      ...(f.ip ? { OR: [{ foreignAddr: f.ip }, { localAddr: f.ip }] } : {}),
-      ...(t ? { processName: ci(t) } : {}),
-    };
-    const [rows, n] = await Promise.all([prisma.ramNetworkConnection.findMany({ where, take: per }), prisma.ramNetworkConnection.count({ where })]);
-    total += n;
-    for (const c of rows) {
-      const id = book.add("C", { kind: "ram_connection", id: c.id, label: `${c.processName ?? "?"} → ${c.foreignAddr ?? "?"}:${c.foreignPort ?? ""}`, detail: hostOf.get(c.uploadId) ?? null, href: `/ram-analysis/${c.uploadId}` });
-      lines.push(`[${id}] connection ${c.protocol ?? ""} ${c.localAddr ?? "?"}:${c.localPort ?? ""} -> ${c.foreignAddr ?? "?"}:${c.foreignPort ?? ""} ${c.state ?? ""} | pid ${c.pid ?? "?"} ${c.processName ?? ""} | ${hostOf.get(c.uploadId)}${c.created ? ` | ${day(c.created)}` : ""}`);
+    const hit = conns.filter((c) => within(c.created) && (!f.ip || c.foreignAddr === f.ip || c.localAddr === f.ip)
+      && (!term || `${c.processName ?? ""} ${c.foreignAddr ?? ""}`.toLowerCase().includes(term) || (!!c.processName && c.processName.length >= 14 && term.startsWith(c.processName.toLowerCase())) || named(byPid.get(key(c.uploadId, c.pid)))));
+    const real = hit.filter((c) => c.foreignAddr && !["*", "0.0.0.0", "::"].includes(c.foreignAddr));
+    // The same socket can be found twice in memory.
+    const seen = new Set<string>();
+    const unique = real.filter((c) => { const k = [c.uploadId, c.pid, c.localPort, c.foreignAddr, c.foreignPort, c.state].join(); if (seen.has(k)) return false; seen.add(k); return true; });
+    const shown = unique.sort((a, b) => Number(isPublic(b.foreignAddr)) - Number(isPublic(a.foreignAddr)) || Number(b.state === "ESTABLISHED") - Number(a.state === "ESTABLISHED")).slice(0, Math.max(10, limit - lines.length));
+    total += hit.length; covered += shown.length === unique.length ? hit.length : shown.length;
+    for (const c of shown) {
+      const id = book.add("C", { kind: "ram_connection", id: c.id, label: `${c.processName ?? "?"} → ${c.foreignAddr}:${c.foreignPort ?? ""}`, detail: hostOf.get(c.uploadId) ?? null, href: `/ram-analysis/${c.uploadId}` });
+      lines.push(`[${id}] connection ${c.protocol ?? ""} ${c.localAddr ?? "?"}:${c.localPort ?? ""} -> ${c.foreignAddr}:${c.foreignPort ?? ""}${c.foreignAddr === AZURE_PLATFORM ? " (Azure platform service, normal on Azure machines)" : isPublic(c.foreignAddr) ? " (outside)" : " (internal)"} ${c.state ?? ""} | ${c.processName ?? "?"} pid ${c.pid ?? "?"}${c.created ? ` | ${day(c.created)}` : ""}${on(c.uploadId)}`);
     }
+    const listening = new Map<string, Set<number>>();
+    for (const c of hit) if (!real.includes(c) && c.localPort && (c.state === "LISTENING" || /udp/i.test(c.protocol ?? ""))) { const n = `${c.processName ?? "?"}${/udp/i.test(c.protocol ?? "") ? " (UDP)" : ""}`; listening.set(n, (listening.get(n) ?? new Set()).add(c.localPort)); }
+    overview.push(`${hit.length} SOCKETS MATCH, ${unique.length} of them connections to another address${shown.length < unique.length ? ` (${shown.length} listed, outside ones first)` : " (all listed)"}.${listening.size ? ` Waiting for connections, by process and local port: ${clip([...listening].map(([n, p]) => `${n} ${[...p].sort((a, b) => a - b).slice(0, 8).join("/")}`).join(", "), 900)}` : ""}`);
   }
-  return { label: `RAM ${kinds.join(" and ")}`, lines, rows: lines.length, total };
+  return { label: `RAM ${kinds.join(" and ")}`, lines, rows: lines.length, total, covered, overview: overview.length ? overview : undefined };
 }
+
+const DNS_TYPE: Record<string, string> = { "1": "A", "2": "NS", "5": "CNAME", "6": "SOA", "10": "NULL", "12": "PTR", "15": "MX", "16": "TXT", "28": "AAAA", "33": "SRV", "64": "SVCB", "65": "HTTPS", "255": "ANY" };
+
+type Flow = { id: string; uploadId: string; proto: string; client: string; server: string; port: number | null; sni: string | null; n: number; out: number; in: number; first: Date | null; last: Date | null; starts: number[] };
+
+/** "every ~5 s (±2%)" when a client contacts a server at regular intervals, as beacons do. */
+function rhythm(starts: number[]): string {
+  if (starts.length < 5) return "";
+  const t = [...starts].sort((a, b) => a - b), gaps = t.slice(1).map((x, i) => (x - t[i]) / 1000).filter((g) => g >= 0.5);
+  if (gaps.length < 4) return "";
+  const sorted = [...gaps].sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)];
+  const spread = [...gaps].map((g) => Math.abs(g - median)).sort((a, b) => a - b)[Math.floor(gaps.length / 2)] / median;
+  return `${spread <= 0.15 ? "REGULAR: " : ""}a new connection every ~${median < 10 ? median.toFixed(1) : Math.round(median)} s (typical deviation ${Math.round(spread * 100)}%)`;
+}
+
+const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${(b / 1e3).toFixed(1)} KB` : `${b} B`);
 
 async function pcap(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
   const list = byHost(up.pcap, f.host);
-  if (!list.length) return { label: "PCAP", lines: [], rows: 0, total: 0, note: "No captures." };
+  if (!list.length) return { label: "PCAP", lines: [], rows: 0, total: 0, note: f.host ? `No captures for host "${f.host}".` : "No captures." };
   const ids = list.map((u) => u.id);
   const name = new Map(list.map((u) => [u.id, u.hostname ?? u.filename]));
+  const on = (id: string) => (list.length > 1 ? ` | ${name.get(id)}` : "");
   const kinds = f.kind === "conversations" || f.kind === "dns" ? [f.kind] : ["conversations", "dns"];
   const per = kinds.length === 2 ? Math.ceil(limit / 2) : limit;
-  const lines: string[] = [];
-  let total = 0;
+  const text = f.text?.toLowerCase();
+  const lines: string[] = [], overview: string[] = [];
+  let total = 0, covered = 0;
+  // Names the capture itself gave to an address: most flows have no name of their own.
+  const answers = await prisma.pcapDnsQuery.findMany({ where: { uploadId: { in: ids } }, orderBy: { count: "desc" }, take: 20000 });
+  const namesOf = new Map<string, Set<string>>();
+  for (const d of answers) for (const ip of d.responseIps) namesOf.set(ip, (namesOf.get(ip) ?? new Set()).add(d.queryName));
+
   if (kinds.includes("conversations")) {
     const ts = range(f);
-    const where = {
-      uploadId: { in: ids }, ...(ts ? { firstSeen: ts } : {}),
-      AND: [
-        ...(f.ip ? [{ OR: [{ addrA: f.ip }, { addrB: f.ip }] }] : []),
-        ...(f.text ? [{ tlsSni: ci(f.text) }] : []),
-      ],
-    };
-    // Largest flows first: where data moved.
-    const [rows, n] = await Promise.all([prisma.pcapConversation.findMany({ where, orderBy: [{ bytesAtoB: "desc" }], take: per }), prisma.pcapConversation.count({ where })]);
-    total += n;
-    for (const c of rows) {
-      const id = book.add("Q", { kind: "pcap_conversation", id: c.id, label: `${c.addrA}:${c.portA ?? ""} ↔ ${c.addrB}:${c.portB ?? ""}`, detail: name.get(c.uploadId) ?? null, href: `/pcap-analysis/${c.uploadId}` });
-      lines.push(`[${id}] ${c.protocol} ${c.addrA}:${c.portA ?? ""} <-> ${c.addrB}:${c.portB ?? ""} | A->B ${c.packetsAtoB} pkts ${c.bytesAtoB} B, B->A ${c.packetsBtoA} pkts ${c.bytesBtoA} B | ${day(c.firstSeen)} to ${day(c.lastSeen)}${c.tlsSni ? ` | SNI ${c.tlsSni}` : ""} | ${name.get(c.uploadId)}`);
+    const all = await prisma.pcapConversation.findMany({ where: { uploadId: { in: ids }, ...(ts ? { firstSeen: ts } : {}), ...(f.ip ? { OR: [{ addrA: f.ip }, { addrB: f.ip }] } : {}) }, orderBy: { firstSeen: "asc" }, take: 50000 });
+    // One row for each client, server and service: a beacon is many short conversations, and a
+    // transfer may go either way.
+    const flows = new Map<string, Flow>();
+    for (const c of all) {
+      const aServes = (c.portA ?? 65536) < (c.portB ?? 65536);
+      const [client, server, port] = aServes ? [c.addrB, c.addrA, c.portA] : [c.addrA, c.addrB, c.portB];
+      const out = Number(aServes ? c.bytesBtoA : c.bytesAtoB), inn = Number(aServes ? c.bytesAtoB : c.bytesBtoA);
+      const k = [c.uploadId, c.protocol, client, server, port].join();
+      const g = flows.get(k) ?? { id: c.id, uploadId: c.uploadId, proto: c.protocol, client, server, port, sni: null, n: 0, out: 0, in: 0, first: c.firstSeen, last: c.lastSeen, starts: [] };
+      g.n++; g.out += out; g.in += inn; g.sni ??= c.tlsSni;
+      if (c.firstSeen) g.starts.push(c.firstSeen.getTime());
+      if (c.lastSeen && (!g.last || c.lastSeen > g.last)) g.last = c.lastSeen;
+      flows.set(k, g);
     }
+    const label = (g: Flow) => g.sni ?? [...(namesOf.get(g.server) ?? [])].slice(0, 2).join(", ");
+    const hit = [...flows.values()].filter((g) => !text || `${label(g)} ${g.client} ${g.server} ${g.proto}`.toLowerCase().includes(text));
+    const by = (x: (g: Flow) => number, n: number) => [...hit].sort((a, b) => x(b) - x(a)).slice(0, n);
+    // The largest, the most sent out, and the most often repeated.
+    const pick = new Set([...by((g) => (isPublic(g.server) ? g.out : 0), Math.ceil(per * 0.3)), ...by((g) => g.n, Math.ceil(per * 0.3))]);
+    for (const g of by((g) => g.out + g.in, hit.length)) { if (pick.size >= per) break; pick.add(g); }
+    const n = hit.reduce((a, g) => a + g.n, 0);
+    total += n; covered += [...pick].reduce((a, g) => a + g.n, 0);
+    for (const g of [...pick].sort((a, b) => b.out + b.in - (a.out + a.in))) {
+      const id = book.add("Q", { kind: "pcap_conversation", id: g.id, label: `${g.client} → ${label(g) || g.server}:${g.port ?? ""}`, detail: name.get(g.uploadId) ?? null, href: `/pcap-analysis/${g.uploadId}` });
+      const beat = rhythm(g.starts);
+      lines.push(`[${id}] ${g.proto} ${g.client} -> ${g.server}:${g.port ?? ""}${isPublic(g.server) ? " (outside)" : " (internal)"}${label(g) ? ` ${g.sni ? "SNI" : "resolved from"} ${label(g)}` : ""} | ${g.n} conversation${g.n === 1 ? "" : "s"} | client sent ${size(g.out)}, received ${size(g.in)} | ${day(g.first)} to ${day(g.last)}${beat ? ` | ${beat}` : ""}${on(g.uploadId)}`);
+    }
+    overview.push(`${n} CONVERSATIONS BETWEEN ${hit.length} CLIENT-SERVER PAIRS, in total sent ${size(hit.reduce((a, g) => a + g.out, 0))} and received ${size(hit.reduce((a, g) => a + g.in, 0))}${pick.size < hit.length ? `; the ${pick.size} listed are the largest, those that sent the most outside, and the most repeated` : "; all pairs are listed"}${all.length === 50000 ? " (only the first 50,000 conversations were read)" : ""}.`);
   }
   if (kinds.includes("dns")) {
-    const where = {
-      uploadId: { in: ids },
-      ...(f.text ? { queryName: ci(f.text) } : {}),
-      ...(f.ip ? { responseIps: { has: f.ip } } : {}),
-    };
-    const [rows, n] = await Promise.all([prisma.pcapDnsQuery.findMany({ where, orderBy: [{ count: "desc" }], take: per }), prisma.pcapDnsQuery.count({ where })]);
-    total += n;
-    for (const d of rows) {
+    const from = date(f.from), to = date(f.to);
+    const hit = answers.filter((d) => (!text || d.queryName.toLowerCase().includes(text)) && (!f.ip || d.responseIps.includes(f.ip)) && (!from || !d.lastSeen || d.lastSeen >= from) && (!to || !d.firstSeen || d.firstSeen <= to));
+    // The most asked for, then the longest: data smuggled out in DNS makes long names.
+    const pick = new Set([...hit.slice(0, Math.ceil(per * 0.7)), ...[...hit].sort((a, b) => b.queryName.length - a.queryName.length).slice(0, Math.floor(per * 0.3))]);
+    total += hit.length; covered += pick.size;
+    for (const d of pick) {
       const id = book.add("D", { kind: "pcap_dns", id: d.id, label: d.queryName, detail: name.get(d.uploadId) ?? null, href: `/pcap-analysis/${d.uploadId}` });
-      lines.push(`[${id}] DNS ${d.queryType ?? ""} ${d.queryName} x${d.count}${d.responseIps.length ? ` -> ${d.responseIps.slice(0, 5).join(", ")}` : ""} | ${day(d.firstSeen)} to ${day(d.lastSeen)} | ${name.get(d.uploadId)}`);
+      lines.push(`[${id}] DNS ${DNS_TYPE[d.queryType ?? ""] ?? d.queryType ?? ""} ${clip(d.queryName, 200)} asked x${d.count}${d.responseIps.length ? ` -> ${d.responseIps.slice(0, 5).join(", ")}` : " (no address in answer)"} | ${day(d.firstSeen)} to ${day(d.lastSeen)}${on(d.uploadId)}`);
     }
   }
-  return { label: `PCAP ${kinds.join(" and ")}`, lines, rows: lines.length, total };
+  return { label: `PCAP ${kinds.join(" and ")}`, lines, rows: lines.length, total, covered, overview: overview.length ? overview : undefined };
 }
 
 async function host(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
   const list = byHost(up.host, f.host);
   if (!list.length) return { label: "Host artifacts", lines: [], rows: 0, total: 0, note: "No Host Artifacts collections." };
   const hostOf = new Map(list.map((u) => [u.id, u.hostname ?? "collection"]));
-  const all = SOURCE_INFO.host.kinds!;
-  const kinds = f.kind && all.includes(f.kind) ? [f.kind] : all;
-  const per = Math.max(12, Math.ceil(limit / kinds.length));
-  const file = { file: { uploadId: { in: list.map((u) => u.id) } } };
-  const withUpload = { file: { select: { uploadId: true } } };
-  const t = f.text ?? f.process;
-  const overview: string[] = [];
-  const lines: string[] = [];
-  let total = 0;
-  const add = (prefix: string, kind: string, id: string, uploadId: string, label: string, line: string) => {
-    const ref = book.add(prefix, { kind, id, label, detail: `${kind.replace("host_", "")} · ${hostOf.get(uploadId)}`, href: `/host-artifacts/${uploadId}` });
-    lines.push(`[${ref}] ${line} | ${hostOf.get(uploadId)}`);
+  const r = await searchHost(list.map((u) => u.id), { kind: f.kind, words: words(f.text ?? f.process ?? f.ip), user: f.user, from: date(f.from), to: date(f.to), limit });
+  const lines = r.rows.map((x) => {
+    const name = x.kind.replace(/_/g, " ");
+    const id = book.add("H", { kind: `host_${x.kind}`, id: x.id, label: clip(x.text, 90), detail: `${name} · ${hostOf.get(x.upload_id)}${x.ts ? ` · ${x.when} ${day(x.ts)}` : ""}`, href: `/host-artifacts/${x.upload_id}` });
+    return `[${id}] ${name} | ${clip(x.text, 420)}${x.ts ? ` | ${x.when} ${day(x.ts)}` : ""}${x.user ? ` | user ${x.user}` : ""}${x.flags ? ` | flagged: ${x.flags}` : ""}${x.n > 1 ? ` | x${x.n} like it${x.first && x.last && x.first.getTime() !== x.last.getTime() ? `, ${day(x.first)} to ${day(x.last)}` : ""}` : ""}${hostOf.size > 1 ? ` | ${hostOf.get(x.upload_id)}` : ""}`;
+  });
+  const note = r.unknownKind ? `this case has no "${f.kind}" entries; searched instead: ${[...new Set(r.counts.map((k) => k.category))].join(", ") || "all types, with no match"}` : undefined;
+  return {
+    label: `Host artifacts${f.kind && !r.unknownKind ? ` (${f.kind})` : ""}`, lines, rows: lines.length, total: r.total, note, covered: r.rows.reduce((a, x) => a + x.n, 0),
+    overview: r.total > lines.length ? [`COUNTED OVER ALL ${r.total} MATCHING ENTRIES: ${kindSummary(r.counts, 8)}. The rows below are the flagged and most notable ones, not a complete list${r.capped.length ? ` (of ${r.capped.join(", ")}, only the newest 20,000 were ranked: search for a name, path or time to reach the rest)` : ""}:`] : undefined,
   };
-  if (kinds.includes("autoruns")) {
-    const where = { ...file, ...(t ? { OR: [{ valueData: ci(t) }, { keyPath: ci(t) }, { valueName: ci(t) }] } : {}) };
-    // Thousands of services would hide a few Run keys: everything else first, then services that
-    // don't run from System32. The same entry from several copies of a hive (VSS) is listed once.
-    const args = { include: withUpload, distinct: ["category", "valueName", "valueData"] as ("category" | "valueName" | "valueData")[] };
-    const system = [{ valueData: ci("system32") }, { valueData: ci("SysWOW64") }];
-    const [keys, odd, cats] = await Promise.all([
-      prisma.autorunEntry.findMany({ where: { AND: [where, { category: { not: "service" } }] }, ...args, take: per }),
-      prisma.autorunEntry.findMany({ where: { AND: [where, { category: "service" }], NOT: { OR: system } }, ...args, take: per }),
-      prisma.autorunEntry.groupBy({ by: ["category"], where, _count: true }),
-    ]);
-    const n = cats.reduce((a, c) => a + c._count, 0);
-    const picked = [...keys, ...odd.slice(0, Math.max(Math.floor(per / 3), per - keys.length))];
-    const rows = picked.length ? picked : await prisma.autorunEntry.findMany({ where, ...args, take: per });
-    total += n;
-    if (n > rows.length) overview.push(`AUTORUNS, ALL ${n} ENTRIES: ${cats.map((c) => `${c._count} ${c.category}`).join(", ")} (duplicates from several copies of a registry hive included). Listed: distinct entries, services in System32 left out.`);
-    for (const r of rows) add("H", "host_autorun", r.id, r.file.uploadId, r.valueName ?? r.keyPath, `autorun ${r.category} | ${clip(r.keyPath, 160)}${r.valueName ? ` \\ ${r.valueName}` : ""} = ${clip(r.valueData, 260)}`);
-  }
-  if (kinds.includes("prefetch")) {
-    const ts = range(f);
-    const where = { ...file, ...(t ? { executableName: ci(t) } : {}), ...(ts ? { firstRunTime: ts } : {}) };
-    const [rows, n] = await Promise.all([prisma.prefetchEntry.findMany({ where, include: withUpload, orderBy: { firstRunTime: "asc" }, take: per }), prisma.prefetchEntry.count({ where })]);
-    total += n;
-    for (const r of rows) {
-      const runs = [...r.lastRunTimes].sort((a, b) => b.getTime() - a.getTime());
-      add("H", "host_prefetch", r.id, r.file.uploadId, r.executableName, `prefetch ${r.executableName} | runs ${r.runCount ?? "?"} | last ${day(runs[0])}${r.firstRunTime ? ` | earliest ${day(r.firstRunTime)}` : ""}`);
-    }
-  }
-  if (kinds.includes("amcache")) {
-    const ts = range(f);
-    const where = { ...file, ...(t ? { OR: [{ path: ci(t) }, { publisher: ci(t) }, { sha1: ci(t) }] } : {}), ...(ts ? { firstSeen: ts } : {}) };
-    const [rows, n] = await Promise.all([prisma.amcacheEntry.findMany({ where, include: withUpload, orderBy: { firstSeen: "desc" }, take: per }), prisma.amcacheEntry.count({ where })]);
-    total += n;
-    for (const r of rows) add("H", "host_amcache", r.id, r.file.uploadId, r.path.split(/[\\/]/).pop() ?? r.path, `amcache ${clip(r.path, 200)}${r.sha1 ? ` | sha1 ${r.sha1}` : ""}${r.publisher ? ` | ${r.publisher}` : ""}${r.firstSeen ? ` | first ${day(r.firstSeen)}` : ""}`);
-  }
-  if (kinds.includes("shimcache")) {
-    const where = { ...file, ...(t ? { path: ci(t) } : {}) };
-    const [rows, n] = await Promise.all([prisma.shimcacheEntry.findMany({ where, include: withUpload, orderBy: { order: "asc" }, take: per }), prisma.shimcacheEntry.count({ where })]);
-    total += n;
-    for (const r of rows) add("H", "host_shimcache", r.id, r.file.uploadId, r.path.split(/[\\/]/).pop() ?? r.path, `shimcache #${r.order} ${clip(r.path, 200)}${r.lastModified ? ` | modified ${day(r.lastModified)}` : ""}${r.executionFlag != null ? ` | executed ${r.executionFlag}` : ""}`);
-  }
-  if (kinds.includes("bam")) {
-    const ts = range(f);
-    const where = { ...file, ...(t ? { path: ci(t) } : {}), ...(ts ? { lastExecuted: ts } : {}) };
-    const [rows, n] = await Promise.all([prisma.bamEntry.findMany({ where, include: withUpload, orderBy: { lastExecuted: "desc" }, take: per }), prisma.bamEntry.count({ where })]);
-    total += n;
-    for (const r of rows) add("H", "host_bam", r.id, r.file.uploadId, r.path.split(/[\\/]/).pop() ?? r.path, `BAM ${clip(r.path, 200)} | sid ${r.sid}${r.lastExecuted ? ` | last run ${day(r.lastExecuted)}` : ""}`);
-  }
-  return { label: `Host artifacts (${kinds.join(", ")})`, lines, rows: lines.length, total, overview: overview.length ? overview : undefined };
 }
+
+/** Words that must all appear, in any order: "scheduled task update" should not need that exact phrase. */
+const words = (t: string | undefined) => (!t ? [] : /[\\/]/.test(t) ? [t] : t.split(/\s+/).filter(Boolean).slice(0, 6));

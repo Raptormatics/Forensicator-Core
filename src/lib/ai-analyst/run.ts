@@ -5,15 +5,13 @@
  */
 import { prisma } from "@/lib/db/prisma";
 import { getAiConfig } from "@/lib/settings/system";
-import { generateAiCompletion, AiProviderError } from "@/lib/ai/provider";
+import { generateAiCompletion, isExternalAi, AiProviderError } from "@/lib/ai/provider";
 import { CLOSED_STATUS } from "@/lib/cases/case-lock";
 import { CaseContext, RefBook, caseManifest, manifestText, retrieve, SOURCE_IDS, type SourceId } from "./sources";
 import { analystPrompt, checkCitations, completePlan, contextTokensFor, describeFilters, parsePlan, planPrompt, synthesisPrompt, type Plan, type Turn } from "./agents";
 import { prepareEvidence } from "./policy";
 
 export const PROVIDER_NAME: Record<string, string> = { ollama: "Ollama", openai: "OpenAI", openai_compatible: "an OpenAI-compatible service", azure_openai: "Azure OpenAI", anthropic: "Anthropic" };
-/** A local Ollama or a self-hosted OpenAI-compatible service keeps case data in your network. */
-export const isExternal = (provider: string) => provider !== "ollama" && provider !== "openai_compatible";
 
 /** Evidence up to this size goes straight to synthesis; more is read by source analysts first.
  *  Near the most that fits a 32k context: a local model reads far faster than it writes, so one
@@ -47,7 +45,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     if (kase.status === CLOSED_STATUS) throw new Error("The case was closed before the question was answered.");
     const { enabled, ...ai } = await getAiConfig();
     if (!enabled) throw new Error("AI is not set up: an administrator can set it up in Settings → AI Analysis.");
-    const prep = await prepareEvidence(conv.organizationId, { external: isExternal(ai.provider) });
+    const prep = await prepareEvidence(conv.organizationId, { external: isExternalAi(ai) });
 
     // The question is the user message just before this answer; earlier pairs are the history.
     const thread = await prisma.aiMessage.findMany({ where: { conversationId: conv.id, createdAt: { lte: answer.createdAt } }, orderBy: { createdAt: "asc" } });
@@ -90,7 +88,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     const book = new RefBook();
     const coverage: string[] = [];
     const given = new Set<string>(); // rows already read by an earlier step are not repeated
-    const results: { label: string; why: string; lines: string[]; total: number | null }[] = [];
+    const results: { label: string; why: string; lines: string[]; total: number | null; read: string }[] = [];
     for (const [i, step] of plan.steps.entries()) {
       t0 = Date.now();
       const n = trace.push({ step: i + 1, source: step.source, label: step.source, detail: `${describeFilters(step.filters)}${step.why ? ` · ${step.why}` : ""}`, status: "running" }) - 1;
@@ -98,9 +96,9 @@ export async function runAnswer(answerId: string): Promise<void> {
       try {
         const r = await retrieve(ctx, step.source, step.filters, book);
         trace[n] = { ...trace[n], label: r.label, status: "done", rows: r.rows, total: r.total, seconds: secs(t0), note: r.note };
-        coverage.push(`- ${r.label}, ${describeFilters(step.filters)}: ${r.rows} rows read${r.total !== null ? ` of ${r.total} matching` : ""}${r.note ? ` (${r.note})` : ""}`);
+        coverage.push(`- ${r.label}, ${describeFilters(step.filters)}: ${rowsRead(r)}${r.note ? ` (${r.note})` : ""}`);
         const fresh = r.lines.filter((l) => { const id = l.slice(0, l.indexOf("]")); if (given.has(id)) return false; given.add(id); return true; });
-        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh].map(prep)), total: r.total });
+        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh].map(prep)), total: r.total, read: rowsRead(r) });
       } catch (e) {
         trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
         coverage.push(`- ${step.source}, ${describeFilters(step.filters)}: the search FAILED, nothing was read`);
@@ -110,7 +108,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     if (!results.length) throw new Error("The planned searches found no matching rows. Try broader wording or more sources.");
 
     // 3. Source analysts, when the rows don't fit one prompt.
-    const evidenceText = results.map((r) => `### ${r.label}${r.total && r.total > rowCount(r.lines) ? ` (${rowCount(r.lines)} of ${r.total} matching rows)` : ""}\n${r.lines.join("\n")}`).join("\n\n");
+    const evidenceText = results.map((r) => `### ${r.label} (${r.read})\n${r.lines.join("\n")}`).join("\n\n");
     let evidence = evidenceText;
     let fromNotes = false;
     if (evidenceText.length > SINGLE_PASS_CHARS) {
@@ -171,8 +169,14 @@ export async function runAnswer(answerId: string): Promise<void> {
   }
 }
 
-/** Rows of evidence ("[L3] …"), leaving out overview lines. */
-const rowCount = (lines: string[]) => lines.filter((l) => l.startsWith("[")).length;
+/** What a search read, in words the model can't take for an incomplete search when it wasn't. */
+function rowsRead(r: { rows: number; total: number | null; covered?: number }): string {
+  if (r.total === null) return `${r.rows} rows read`;
+  if (r.total === 0) return "nothing matched";
+  if (r.rows >= r.total) return `all ${r.total} matching rows read`;
+  if ((r.covered ?? r.rows) >= r.total) return `all ${r.total} matching rows read, similar ones folded into ${r.rows}`;
+  return `${r.rows} rows read of ${r.total} matching`;
+}
 
 /** The lines that fit one prompt. */
 function fitting(lines: string[]): string[] {
