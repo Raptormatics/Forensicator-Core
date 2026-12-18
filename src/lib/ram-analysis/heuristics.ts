@@ -94,20 +94,30 @@ const EXPECTED_PARENT: Record<string, string> = {
   "winlogon.exe": "smss.exe",
 };
 
+// Started by a process that exits straight away on every healthy Windows: a per-session smss.exe
+// starts csrss, wininit and winlogon, and userinit.exe starts the desktop. Their parent is never
+// in the snapshot, so that says nothing; a parent that is there and is the wrong one still does.
+const PARENT_EXITS = new Set(["csrss.exe", "wininit.exe", "winlogon.exe", "explorer.exe"]);
+
 /** Detection 2 — a watched process name whose actual parent name doesn't
  * match its expected legitimate parent (classic masquerading signal). */
 function detectProcessMasquerading(processes: RamProcessRow[]): HeuristicFinding[] {
   const byPid = new Map<number, RamProcessRow>();
   for (const p of processes) byPid.set(p.pid, p);
 
+  // Before Vista there was no wininit.exe: winlogon.exe started services.exe and lsass.exe.
+  const beforeVista = !processes.some((p) => p.name.toLowerCase() === "wininit.exe");
+
   const findings: HeuristicFinding[] = [];
   for (const proc of processes) {
-    const expectedParent = EXPECTED_PARENT[proc.name.toLowerCase()];
+    const usual = EXPECTED_PARENT[proc.name.toLowerCase()];
+    const expectedParent = beforeVista && usual === "wininit.exe" ? "winlogon.exe" : usual;
     if (!expectedParent) continue;
     if (proc.ppid === null) continue;
     const parent = byPid.get(proc.ppid);
     const actualParentName = parent?.name.toLowerCase() ?? null;
     if (actualParentName === expectedParent.toLowerCase()) continue;
+    if (!parent && PARENT_EXITS.has(proc.name.toLowerCase())) continue;
 
     findings.push({
       title: `${proc.name} (PID ${proc.pid}) running under an unexpected parent process`,
@@ -128,7 +138,7 @@ function detectProcessMasquerading(processes: RamProcessRow[]): HeuristicFinding
  * process in the list, which legitimately has no parent in-snapshot).
  * Classic process-injection/PPID-spoofing tradecraft signal — or simply a
  * parent that already exited, which is why this stays "medium" not "high". */
-function detectOrphanedParent(processes: RamProcessRow[]): HeuristicFinding[] {
+function detectOrphanedParent(processes: RamProcessRow[], osType: RamOsType): HeuristicFinding[] {
   const pids = new Set(processes.map((p) => p.pid));
   const findings: HeuristicFinding[] = [];
 
@@ -137,6 +147,7 @@ function detectOrphanedParent(processes: RamProcessRow[]): HeuristicFinding[] {
     if (proc.pid === 4) continue; // System process
     if (proc.ppid === null || proc.ppid === 0) continue;
     if (pids.has(proc.ppid)) continue;
+    if (osType === "windows" && PARENT_EXITS.has(proc.name.toLowerCase())) continue;
 
     findings.push({
       title: `${proc.name} (PID ${proc.pid}) has no matching parent process in this snapshot`,
@@ -168,7 +179,7 @@ export function runHeuristics(
     malfindFindings: detectMalfindHits(malfindHits),
     otherFindings: [
       ...(osType === "windows" ? detectProcessMasquerading(processes) : []),
-      ...detectOrphanedParent(processes),
+      ...detectOrphanedParent(processes, osType),
     ],
   };
 }
