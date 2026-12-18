@@ -6,6 +6,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
+import { AuthError } from "@/lib/auth/api-guard";
 import { getUploadActor } from "@/lib/upload/actor";
 import { actorOr401, guardOrgAccess, type OrgRef } from "@/lib/auth/org-access";
 import { guardCaseOpen } from "@/lib/cases/case-lock";
@@ -87,6 +88,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ note }, { status: 201 });
   } catch (err) {
+    if (err instanceof AuthError) return err.toResponse();
     if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid_params", issues: err.flatten() }, { status: 400 });
     return NextResponse.json({ error: "server_error" }, { status: 500 });
   }

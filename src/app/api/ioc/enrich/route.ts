@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
 import { getEnrichmentQueue } from "@/lib/jobs/queues";
+import { AuthError } from "@/lib/auth/api-guard";
 import { getUploadActor } from "@/lib/upload/actor";
 
 export const runtime = "nodejs";
@@ -72,6 +73,7 @@ export async function POST(request: NextRequest) {
       jobId: job.id,
     }, { status: 202 });
   } catch (err) {
+    if (err instanceof AuthError) return err.toResponse();
     if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid_params", issues: err.flatten() }, { status: 400 });
     console.error("[ioc/enrich]", err);
     return NextResponse.json({ error: "server_error" }, { status: 500 });
