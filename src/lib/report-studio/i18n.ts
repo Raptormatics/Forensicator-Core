@@ -63,7 +63,7 @@ export type Phrases = {
 const en: Phrases = {
   severity: { Important: "Important", Notable: "Notable", Interesting: "Interesting", Informational: "Informational" },
   evidenceKind: { disk_image: "disk image", memory_image: "memory image", pcap: "network capture", evtx: "event log", archive: "archive", document: "document", file: "file", log: "log", report: "report" },
-  citationKind: { evidence: "evidence", finding: "finding", timeline: "timeline event", ioc: "indicator", analysis: "analysis" },
+  citationKind: { evidence: "evidence", finding: "finding", timeline: "timeline event", ioc: "indicator", analysis: "analysis", record: "case record" },
   custodyAction: {
     added: "Added", hashed: "Hashed", verified: "Hash verified", hash_mismatch: "Hash mismatch", renamed: "Renamed", moved: "Moved", notes_changed: "Notes changed",
     previewed: "Previewed", downloaded: "Downloaded", sent_to_analysis: "Sent to analysis", deleted: "Deleted", collected: "Files collected from the image",
@@ -158,7 +158,7 @@ const en: Phrases = {
 const fr: Phrases = {
   severity: { Important: "Important", Notable: "Notable", Interesting: "Intéressant", Informational: "Informatif" },
   evidenceKind: { disk_image: "image disque", memory_image: "image mémoire", pcap: "capture réseau", evtx: "journal d'événements", archive: "archive", document: "document", file: "fichier", log: "journal", report: "rapport" },
-  citationKind: { evidence: "preuve", finding: "constat", timeline: "événement", ioc: "indicateur", analysis: "analyse" },
+  citationKind: { evidence: "preuve", finding: "constat", timeline: "événement", ioc: "indicateur", analysis: "analyse", record: "donnée du dossier" },
   custodyAction: {
     added: "Ajouté", hashed: "Empreinte calculée", verified: "Empreinte vérifiée", hash_mismatch: "Empreinte non conforme", renamed: "Renommé", moved: "Déplacé", notes_changed: "Notes modifiées",
     previewed: "Consulté", downloaded: "Téléchargé", sent_to_analysis: "Envoyé en analyse", deleted: "Supprimé", collected: "Fichiers extraits de l'image",

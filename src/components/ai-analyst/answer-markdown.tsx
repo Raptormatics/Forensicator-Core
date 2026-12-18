@@ -31,7 +31,7 @@ function inline(text: string, cites: Record<string, Citation>, key: string): Rea
   parts.forEach((p, i) => {
     if (!p) return;
     const k = `${key}-${i}`;
-    if (/^\*\*[^*]+\*\*$/.test(p)) out.push(<strong key={k} className="font-semibold text-zinc-100">{p.slice(2, -2)}</strong>);
+    if (/^\*\*[^*]+\*\*$/.test(p)) out.push(<strong key={k} className="font-semibold text-zinc-100">{inline(p.slice(2, -2), cites, k)}</strong>);
     else if (/^`[^`]+`$/.test(p)) out.push(<code key={k} className="rounded bg-zinc-800/80 px-1 py-px font-mono text-[0.85em] text-zinc-200 break-all">{p.slice(1, -1)}</code>);
     else if (/^\[[A-Z]\d/.test(p)) p.slice(1, -1).split(/\s*,\s*/).forEach((id) => out.push(<Cite key={`${k}-${id}`} id={id} c={cites[id]} />));
     else out.push(p);

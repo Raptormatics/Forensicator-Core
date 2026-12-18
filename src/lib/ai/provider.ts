@@ -49,8 +49,10 @@ export async function generateAiCompletion(
     json?: boolean;
     /** Longest reply, in tokens (Anthropic needs a limit; default 1024). */
     maxTokens?: number;
-    /** Ollama: read the reply as it is written, for answers that take over 5 minutes. */
+    /** Read the reply as it is written: needed for answers that take over 5 minutes. */
     stream?: boolean;
+    /** With stream: the reply so far, as it grows. */
+    onText?: (text: string) => void;
     /** Stops the request. */
     signal?: AbortSignal;
   } = {}
@@ -60,7 +62,7 @@ export async function generateAiCompletion(
   switch (config.provider) {
     case "ollama": {
       try {
-        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}), maxTokens: opts.maxTokens, stream: opts.stream, signal: opts.signal });
+        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}), maxTokens: opts.maxTokens, stream: opts.stream, onText: opts.onText, signal: opts.signal });
       } catch (err) {
         if (err instanceof OllamaError) throw new AiProviderError(err.message, err);
         throw err;
@@ -91,7 +93,8 @@ export async function generateAiCompletion(
         model: config.model,
         max_tokens: opts.maxTokens ? opts.maxTokens + REASONING_TOKENS : 1024,
         messages: [{ role: "user", content: prompt }],
-      }, opts.signal);
+        ...(opts.stream ? { stream: true } : {}),
+      }, opts.signal, opts.stream ? (res) => readAnthropicStream(res, opts.onText) : undefined);
       const text = Array.isArray(data?.content) ? data.content.filter((b: { type?: string }) => b?.type === "text").map((b: { text?: string }) => b.text ?? "").join("") : undefined;
       if (typeof text !== "string" || !text.trim()) {
         throw new AiProviderError(data?.stop_reason === "max_tokens" ? `${config.model} used its whole reply allowance without writing an answer.` : "Anthropic returned no completion text.");
@@ -135,16 +138,16 @@ const REASONING_TOKENS = 4000;
 
 /** One question to an OpenAI-shaped chat API. `own`: OpenAI's models (also on Azure), which take
  *  max_completion_tokens. */
-async function chatCompletion(url: string, headers: Record<string, string>, model: object, prompt: string, timeoutMs: number, opts: { json?: boolean; maxTokens?: number; signal?: AbortSignal }, service: { own: boolean; headroom: boolean }): Promise<string> {
+async function chatCompletion(url: string, headers: Record<string, string>, model: object, prompt: string, timeoutMs: number, opts: { json?: boolean; maxTokens?: number; signal?: AbortSignal; stream?: boolean; onText?: (text: string) => void }, service: { own: boolean; headroom: boolean }): Promise<string> {
   const limit = opts.maxTokens ? opts.maxTokens + (service.headroom ? REASONING_TOKENS : 0) : undefined;
   const body = (name: string, json: boolean) => ({
     ...model, messages: [{ role: "user", content: prompt }],
-    ...(limit ? { [name]: limit } : {}), ...(json ? { response_format: { type: "json_object" } } : {}),
+    ...(limit ? { [name]: limit } : {}), ...(json ? { response_format: { type: "json_object" } } : {}), ...(opts.stream ? { stream: true } : {}),
   });
   let name = service.own ? "max_completion_tokens" : "max_tokens", json = !!opts.json;
   let data: any;
   for (let tries = 0; ; tries++) {
-    try { data = await postJson(url, timeoutMs, headers, body(name, json), opts.signal); break; }
+    try { data = await postJson(url, timeoutMs, headers, body(name, json), opts.signal, opts.stream ? (res) => readChatStream(res, opts.onText) : undefined); break; }
     catch (e) {
       // Newer models take only max_completion_tokens, older services only max_tokens; some have no
       // JSON mode (the prompt asks for JSON anyway).
@@ -169,10 +172,12 @@ async function postJson(
   headers: Record<string, string>,
   body: unknown,
   signal?: AbortSignal,
+  /** Reads a streamed reply; left out, the reply is one JSON document. */
+  read?: (res: Response) => Promise<unknown>,
 ): Promise<any> {
   const until = Date.now() + timeoutMs;
   for (let tries = 0; ; tries++) {
-    let res: Response, text: string;
+    let res: Response, text = "";
     try {
       res = await fetch(url, {
         method: "POST",
@@ -180,8 +185,10 @@ async function postJson(
         body: JSON.stringify(body),
         signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, until - Date.now())), ...(signal ? [signal] : [])]),
       });
+      if (res.ok && read && (res.headers.get("content-type") ?? "").includes("event-stream")) return await read(res);
       text = await res.text();
     } catch (err) {
+      if (err instanceof AiProviderError) throw err;
       if (signal?.aborted) throw new AiProviderError("Stopped.", err);
       if (Date.now() >= until) throw new AiProviderError(`${new URL(url).host} did not finish within ${Math.max(1, Math.round(timeoutMs / 60_000))} minutes.`, err);
       throw new AiProviderError(`Could not reach ${url}. Check the host/endpoint configuration in Settings.`, err);
@@ -201,6 +208,53 @@ async function postJson(
     }
     throw new AiProviderError(`${url} returned ${res.status} ${res.statusText}: ${text.slice(0, 500)}`, undefined, res.status);
   }
+}
+
+/** The data of each server-sent event. */
+async function* events(res: Response): AsyncGenerator<any> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const part = await reader.read();
+    buffer += part.done ? "\n" : decoder.decode(part.value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const l of lines) {
+      const data = l.startsWith("data:") ? l.slice(5).trim() : "";
+      if (!data || data === "[DONE]") continue;
+      let event: any;
+      try { event = JSON.parse(data); } catch { continue; }
+      if (event?.error) throw new AiProviderError(`The AI service stopped: ${event.error.message ?? JSON.stringify(event.error).slice(0, 300)}`);
+      yield event;
+    }
+    if (part.done) return;
+  }
+}
+
+const CUT_OFF = "The AI service closed the connection before finishing its reply.";
+
+/** An OpenAI-shaped stream, returned as the reply it would have been without streaming. */
+async function readChatStream(res: Response, onText?: (text: string) => void) {
+  let text = "", finish: string | null = null;
+  for await (const e of events(res)) {
+    const c = e?.choices?.[0];
+    if (typeof c?.delta?.content === "string" && c.delta.content) { text += c.delta.content; onText?.(text); }
+    finish = c?.finish_reason ?? finish;
+  }
+  if (!finish) throw new AiProviderError(CUT_OFF);
+  return { choices: [{ message: { content: text }, finish_reason: finish }] };
+}
+
+/** The same for Anthropic's stream. */
+async function readAnthropicStream(res: Response, onText?: (text: string) => void) {
+  let text = "", stop: string | null = null;
+  for await (const e of events(res)) {
+    if (e.type === "content_block_delta" && e.delta?.type === "text_delta") { text += e.delta.text; onText?.(text); }
+    if (e.type === "message_delta") stop = e.delta?.stop_reason ?? stop;
+  }
+  if (!stop) throw new AiProviderError(CUT_OFF);
+  return { content: [{ type: "text", text }], stop_reason: stop };
 }
 
 /** Cheap reachability probe used by the Settings > AI page's "Test Connection". */

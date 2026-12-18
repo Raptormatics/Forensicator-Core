@@ -13,7 +13,8 @@
 export type Mark = { type: string; attrs?: Record<string, unknown> };
 export type JNode = { type: string; attrs?: Record<string, unknown>; content?: JNode[]; text?: string; marks?: Mark[] };
 
-export type CitationKind = "evidence" | "finding" | "timeline" | "ioc" | "analysis";
+/** record: any other record of the case, cited by the AI Analyst (a log event, a process…). */
+export type CitationKind = "evidence" | "finding" | "timeline" | "ioc" | "analysis" | "record";
 export type CitationAttrs = { kind: CitationKind; id: string; label: string; detail?: string | null; href?: string | null };
 
 export type LiveKind = "findings" | "findingSummary" | "timeline" | "iocs" | "evidence" | "analyses" | "custody";

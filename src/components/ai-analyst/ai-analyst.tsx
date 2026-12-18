@@ -10,8 +10,9 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, CircleX, ClipboardList, Copy, Loader2, MessageSquarePlus,
-  NotebookPen, RotateCcw, Send, Sparkles, Square, Trash2, User,
+  BookmarkPlus, FileText, NotebookPen, Pencil, RotateCcw, Send, Sparkles, Square, Trash2, User,
 } from "lucide-react";
+import { AddToReport } from "./add-to-report";
 import { AnswerMarkdown, kindLabel, nextSteps, type Citation } from "./answer-markdown";
 
 type Info = {
@@ -34,7 +35,8 @@ type Message = {
 };
 type Thread = { conversation: { id: string; title: string; caseId: string }; messages: Message[]; running: boolean };
 
-const DEFAULT_SOURCES = ["findings", "timeline", "iocs", "notes"];
+type SavedPrompt = { id: string; title: string; prompt: string; sources: string[] };
+
 const STATUS_LABEL: Record<string, string> = {
   queued: "Waiting for the AI service", planning: "Planning what to read", retrieving: "Reading case data",
   analyzing: "Source analysts reading", writing: "Writing the answer",
@@ -59,8 +61,12 @@ export function AiAnalyst() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [question, setQuestion] = useState("");
   const [showPrompts, setShowPrompts] = useState(false);
+  const [mine, setMine] = useState<SavedPrompt[]>([]);
+  /** The prompt being named and saved; id: one being changed. */
+  const [naming, setNaming] = useState<{ id?: string; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -74,6 +80,7 @@ export function AiAnalyst() {
   useEffect(() => {
     fetch("/api/ai-analyst").then((r) => json<Info>(r)).then(setInfo).catch((e) => setError(e.message));
     fetch("/api/cases").then((r) => json<{ cases: CaseRow[] }>(r)).then((b) => setCases(b.cases)).catch(() => setCases([]));
+    fetch("/api/ai-analyst/prompts").then((r) => json<{ prompts: SavedPrompt[] }>(r)).then((b) => setMine(b.prompts)).catch(() => {});
   }, []);
 
   const loadCase = useCallback(async () => {
@@ -83,12 +90,11 @@ export function AiAnalyst() {
   }, [caseId]);
   useEffect(() => { setCaseInfo(null); loadCase(); }, [loadCase]);
 
-  // Default context once the case is known: the summary sources it has.
+  // All the data the case has, until the analyst narrows it: what isn't selected can't be found.
   useEffect(() => {
-    if (!caseInfo) return;
-    const avail = caseInfo.manifest.sources.filter((s) => s.available).map((s) => s.id);
-    setSelected(new Set(DEFAULT_SOURCES.filter((s) => avail.includes(s)).length ? DEFAULT_SOURCES.filter((s) => avail.includes(s)) : avail.slice(0, 3)));
-  }, [caseInfo?.case.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!caseInfo || !info) return;
+    setSelected(new Set(caseInfo.manifest.sources.filter((s) => s.available && allowedSource(s.id)).map((s) => s.id)));
+  }, [caseInfo?.case.id, !!info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadThread = useCallback(async () => {
     if (!convId) { setThread(null); return; }
@@ -100,7 +106,7 @@ export function AiAnalyst() {
   // Poll while an answer is being worked out.
   useEffect(() => {
     if (!thread?.running) return;
-    const t = setTimeout(loadThread, 2500);
+    const t = setTimeout(loadThread, thread.messages.some((m) => m.status === "writing") ? 1200 : 2500);
     return () => clearTimeout(t);
   }, [thread, loadThread]);
   const wasRunning = useRef(false);
@@ -109,12 +115,18 @@ export function AiAnalyst() {
     wasRunning.current = !!thread?.running;
   }, [thread, loadCase]);
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [thread?.messages.length]);
+  // Follow an answer as it grows, unless the analyst has scrolled up to read.
+  const writing = thread?.messages.find((m) => m.status === "writing")?.content.length ?? 0;
+  useEffect(() => {
+    const el = scroller.current;
+    if (writing && el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTop = el.scrollHeight;
+  }, [writing]);
 
   const available = useMemo(() => new Set(caseInfo?.manifest.sources.filter((s) => s.available).map((s) => s.id) ?? []), [caseInfo]);
   const allowedSource = (id: string) => !info?.policy.sources || info.policy.sources.includes(id);
   const canAsk = !!info?.ai.enabled && !!info?.policy.allowed && !!caseInfo && !caseInfo.case.closed && !thread?.running && !busy;
 
-  function applyTemplate(t: Info["templates"][number]) {
+  function applyTemplate(t: { prompt: string; sources: string[] }) {
     setQuestion(t.prompt);
     const s = t.sources.filter((x) => available.has(x) && allowedSource(x));
     if (s.length) setSelected(new Set(s));
@@ -127,6 +139,27 @@ export function AiAnalyst() {
       const a = t.prompt.indexOf("<"), b = t.prompt.indexOf(">", a);
       if (a >= 0 && b > a) el.setSelectionRange(a, b + 1);
     });
+  }
+
+  async function savePrompt() {
+    if (!naming?.title.trim() || !question.trim()) return;
+    setError(null);
+    try {
+      const b = await json<{ prompt: SavedPrompt }>(await fetch(`/api/ai-analyst/prompts${naming.id ? `/${naming.id}` : ""}`, {
+        method: naming.id ? "PUT" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: naming.title, prompt: question, sources: [...selected] }),
+      }));
+      setMine((p) => [...p.filter((x) => x.id !== b.prompt.id), b.prompt].sort((x, y) => x.title.localeCompare(y.title)));
+      setNaming(null);
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  async function removePrompt(p: SavedPrompt) {
+    if (!confirm(`Delete your prompt "${p.title}"?`)) return;
+    try {
+      await json(await fetch(`/api/ai-analyst/prompts/${p.id}`, { method: "DELETE" }));
+      setMine((l) => l.filter((x) => x.id !== p.id));
+      if (naming?.id === p.id) setNaming(null);
+    } catch (e) { setError((e as Error).message); }
   }
 
   async function send() {
@@ -216,14 +249,14 @@ export function AiAnalyst() {
 
       {/* Thread and composer */}
       <main className="flex-1 min-w-0 flex flex-col">
-        <div className="flex-1 overflow-y-auto">
+        <div ref={scroller} className="flex-1 overflow-y-auto">
           <div className="max-w-4xl mx-auto px-6 py-5 space-y-5">
             {error && <p className="rounded border border-red-900/60 bg-red-950/30 px-3 py-2 text-xs text-red-300">{error}</p>}
             {!caseId && <Intro />}
             {caseInfo && !thread && <CaseOverview info={caseInfo} />}
-            {thread?.messages.map((m) => m.role === "user"
+            {thread?.messages.map((m, i) => m.role === "user"
               ? <Question key={m.id} m={m} sources={info?.sources ?? []} />
-              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} onStopped={loadThread} onAskAgain={() => askAgain(m)} />)}
+              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} onStopped={loadThread} question={thread.messages[i - 1]?.content ?? ""} onAskAgain={() => askAgain(m)} />)}
             <div ref={bottom} />
           </div>
         </div>
@@ -249,6 +282,22 @@ export function AiAnalyst() {
               <div className="relative">
                 {showPrompts && (
                   <div className="absolute bottom-full mb-2 left-0 right-0 max-h-80 overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-3 shadow-xl z-10 grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1 sm:col-span-2">
+                      <p className="text-[10px] uppercase tracking-wide text-zinc-500">My prompts</p>
+                      {!mine.length && <p className="px-2 py-1 text-[11px] text-zinc-500">None yet. Write a question below, then click Save prompt to keep it here.</p>}
+                      <div className="grid sm:grid-cols-2">
+                        {mine.map((p) => (
+                          <div key={p.id} className="group flex items-start gap-1 rounded hover:bg-zinc-800">
+                            <button onClick={() => { applyTemplate(p); setNaming(null); }} className="flex-1 min-w-0 text-left px-2 py-1.5">
+                              <p className="text-xs text-zinc-200 truncate">{p.title}</p>
+                              <p className="text-[10px] text-zinc-500 truncate">{p.prompt}</p>
+                            </button>
+                            <button onClick={() => { applyTemplate(p); setNaming({ id: p.id, title: p.title }); }} title="Change this prompt" className="p-1.5 text-zinc-500 hover:text-zinc-200"><Pencil className="h-3 w-3" /></button>
+                            <button onClick={() => removePrompt(p)} title="Delete this prompt" className="p-1.5 text-zinc-500 hover:text-red-400"><Trash2 className="h-3 w-3" /></button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                     {grouped.map(([group, list]) => (
                       <div key={group} className="space-y-1">
                         <p className="text-[10px] uppercase tracking-wide text-zinc-500">{group}</p>
@@ -274,11 +323,21 @@ export function AiAnalyst() {
                   {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} Ask
                 </button>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-zinc-600">
+              {naming && (
+                <form onSubmit={(e) => { e.preventDefault(); savePrompt(); }} className="flex items-center gap-2 text-[11px]">
+                  <input autoFocus value={naming.title} onChange={(e) => setNaming({ ...naming, title: e.target.value })} maxLength={80} placeholder="Name this prompt" aria-label="Prompt name"
+                    className="flex-1 max-w-sm rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-teal-600 focus:outline-none" />
+                  <button type="submit" disabled={!naming.title.trim() || !question.trim() || !selected.size} className="rounded-md bg-teal-600 px-2.5 py-1 text-white hover:bg-teal-500 disabled:opacity-40">{naming.id ? "Save changes" : "Save"}</button>
+                  <button type="button" onClick={() => setNaming(null)} className="rounded-md border border-zinc-800 px-2.5 py-1 text-zinc-400 hover:text-zinc-200">Close</button>
+                  <span className="text-zinc-600">Saves the question above and the selected context. Only you see it.</span>
+                </form>
+              )}
+              <div className="flex items-center gap-4 text-[11px] text-zinc-600">
                 <button onClick={() => setShowPrompts((v) => !v)} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200">
-                  <Sparkles className="h-3 w-3" /> Suggested prompts <ChevronDown className={`h-3 w-3 transition-transform ${showPrompts ? "rotate-180" : ""}`} />
+                  <Sparkles className="h-3 w-3" /> Prompts <ChevronDown className={`h-3 w-3 transition-transform ${showPrompts ? "rotate-180" : ""}`} />
                 </button>
-                <span>{thread?.running ? "Answering… you can leave this page and come back." : "Ctrl+Enter to ask · the agents read only the selected sources"}</span>
+                {!naming && question.trim() && <button onClick={() => setNaming({ title: "" })} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"><BookmarkPlus className="h-3 w-3" /> Save prompt</button>}
+                <span className="ml-auto">{thread?.running ? "Answering… you can leave this page and come back." : "Ctrl+Enter to ask · the agents read only the selected sources"}</span>
               </div>
             </div>
           </div>
@@ -324,9 +383,10 @@ function Question({ m, sources }: { m: Message; sources: Info["sources"] }) {
   );
 }
 
-function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; closed: boolean; caseId: string; onStopped: () => Promise<void>; onAskAgain: () => void }) {
+function Answer({ m, closed, caseId, question, onStopped, onAskAgain }: { m: Message; closed: boolean; caseId: string; question: string; onStopped: () => Promise<void>; onAskAgain: () => void }) {
   const running = !["complete", "failed", "cancelled"].includes(m.status);
   const [stopping, setStopping] = useState(false);
+  const [toReport, setToReport] = useState(false);
   const [showTrace, setShowTrace] = useState(false);
   const [showCites, setShowCites] = useState(false);
   const [taskPick, setTaskPick] = useState<string[] | null>(null);
@@ -358,12 +418,13 @@ function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; clos
         {running && (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-teal-300 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {STATUS_LABEL[m.status] ?? "Working"}…</p>
+              <p className="text-xs text-teal-300 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {m.status === "writing" && !m.content ? "Lead analyst reading the evidence" : STATUS_LABEL[m.status] ?? "Working"}…</p>
               <button onClick={stop} disabled={stopping} className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50">
                 {stopping ? <Loader2 className="h-3 w-3 animate-spin" /> : <Square className="h-3 w-3" />} {stopping ? "Cancelling…" : "Cancel"}
               </button>
             </div>
             <TraceList trace={m.trace ?? []} />
+            {m.content && <div aria-live="off" className="border-t border-zinc-800/80 pt-1"><AnswerMarkdown text={m.content} citations={cites} /><span className="inline-block h-3.5 w-1.5 animate-pulse bg-teal-400/80" /></div>}
           </div>
         )}
         {m.status === "cancelled" && (
@@ -373,6 +434,7 @@ function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; clos
               {!closed && <AskAgain onClick={onAskAgain} />}
             </div>
             <TraceList trace={m.trace ?? []} />
+            {m.content && <Unfinished text={m.content} cites={cites} />}
           </div>
         )}
         {m.status !== "complete" && err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
@@ -381,6 +443,7 @@ function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; clos
             <p className="text-xs text-red-300 flex items-start gap-2"><CircleX className="h-3.5 w-3.5 shrink-0 mt-px" /> {m.error ?? "The answer failed."}</p>
             {!closed && <AskAgain onClick={onAskAgain} />}
             {(m.trace?.length ?? 0) > 0 && <TraceList trace={m.trace ?? []} />}
+            {m.content && <Unfinished text={m.content} cites={cites} />}
           </div>
         )}
         {m.status === "complete" && (
@@ -394,9 +457,11 @@ function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; clos
               <button onClick={() => { navigator.clipboard.writeText(m.content); setCopied(true); setTimeout(() => setCopied(false), 1500); }} className="inline-flex items-center gap-1 hover:text-zinc-300">{copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />} Copy</button>
               {!closed && <button onClick={() => save({ as: "note" }, "Saved as a case note.")} className="inline-flex items-center gap-1 hover:text-zinc-300"><NotebookPen className="h-3 w-3" /> Save as note</button>}
               {!closed && steps.length > 0 && <button onClick={() => setTaskPick(taskPick ? null : steps)} className="inline-flex items-center gap-1 hover:text-zinc-300"><ClipboardList className="h-3 w-3" /> Create tasks</button>}
+              {!closed && <button onClick={() => setToReport((v) => !v)} className="inline-flex items-center gap-1 hover:text-zinc-300"><FileText className="h-3 w-3" /> Add to report</button>}
             </div>
             {saved && <p className="mt-1.5 text-[11px] text-teal-300">{saved} <Link href={`/cases/${caseId}`} className="underline">Open the case</Link></p>}
             {err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
+            {toReport && <AddToReport messageId={m.id} caseId={caseId} question={question} onClose={() => setToReport(false)} />}
             {taskPick && (
               <div className="mt-2 rounded border border-zinc-800 bg-zinc-950/60 p-3 space-y-1.5">
                 <p className="text-xs text-zinc-300">Create case tasks from the next steps:</p>
@@ -424,6 +489,16 @@ function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; clos
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** What a stopped or failed answer had written. */
+function Unfinished({ text, cites }: { text: string; cites: Record<string, Citation> }) {
+  return (
+    <div className="border-t border-zinc-800/80 pt-2 opacity-70">
+      <p className="text-[11px] text-amber-300/90">Unfinished: the answer stopped here, and its conclusion may be missing.</p>
+      <AnswerMarkdown text={text} citations={cites} />
     </div>
   );
 }

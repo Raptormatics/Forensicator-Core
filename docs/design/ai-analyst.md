@@ -40,7 +40,9 @@ gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
   text, never HTML.
 - **Context size.** Log text measures about 1.8 characters a token. Ollama silently drops what does
   not fit, so `contextTokensFor` assumes that, not the usual 3.5 to 4.
-- **Long answers** are streamed from Ollama: Node's fetch gives up after 5 minutes of silence.
+- **Answers are streamed** from every provider: they are shown as they are written (the row is updated
+  about once a second, citations checked each time), and Node's fetch gives up after 5 minutes of
+  silence.
 - **Dates.** A collector finding's date is its import time: labelled "recorded", never filtered on.
 - **Rule findings are leads.** Prompts say what is normal on a healthy Windows; small models otherwise
   repeat a rule's title as a verdict.
@@ -48,6 +50,12 @@ gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
   OpenAI-compatible service may be on the next desk or on the internet.
 - **Access** follows the case: other organizations' cases are not found, read-only roles can read but
   not ask, closed cases accept no questions. Everyone with access to a case sees its conversations.
+- **Reports** (`to-report.ts`). An answer is added as a section in a new revision marked AI-assisted,
+  on top of any autosaved edits; refused while someone else is editing (autosaved in the last two
+  minutes). Records Report Studio has no kind for are cited as `record`.
+- **Saved prompts** are personal. Sharing them is an Enterprise candidate.
+- **All of a case's data is selected by default**: what isn't selected can't be found. Sources the
+  planner did not ask for are then read more briefly.
 - **Audit.** Once case data has been sent to the model, the answer is logged however it ends: outcome,
   provider, model, plan and the ids of every record retrieved for it.
 - **Cancelling** sets the row to cancelled; the runner watches the row, drops the connection to the
@@ -67,8 +75,8 @@ replaces the sidebar, the case page and the case DELETE route: changes there are
 
 ## Not built
 
-Masking for cloud providers, saved custom prompts, sending an answer to Report
-Studio, bookmarks, and showing the answer as it is written.
+Enterprise: masking before data reaches a cloud provider, AI policy, shared prompts, questions across
+cases, scheduled questions. Core: bookmarking cited records.
 
 ## Signing in with a ChatGPT or Gemini account
 

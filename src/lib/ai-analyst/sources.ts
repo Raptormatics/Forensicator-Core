@@ -552,7 +552,7 @@ async function host(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
   const r = await searchHost(list.map((u) => u.id), { kind: f.kind, words: words(f.text ?? f.process ?? f.ip), user: f.user, from: date(f.from), to: date(f.to), limit });
   const lines = r.rows.map((x) => {
     const name = x.kind.replace(/_/g, " ");
-    const id = book.add("H", { kind: `host_${x.kind}`, id: x.id, label: clip(x.text, 90), detail: `${name} · ${hostOf.get(x.upload_id)}${x.ts ? ` · ${x.when} ${day(x.ts)}` : ""}`, href: `/host-artifacts/${x.upload_id}` });
+    const id = book.add("H", { kind: `host_${x.kind}`, id: x.id, label: clip(x.text, 200), detail: `${name} · ${hostOf.get(x.upload_id)}${x.ts ? ` · ${x.when} ${day(x.ts)}` : ""}`, href: `/host-artifacts/${x.upload_id}` });
     return `[${id}] ${name} | ${clip(x.text, 420)}${x.ts ? ` | ${x.when} ${day(x.ts)}` : ""}${x.user ? ` | user ${x.user}` : ""}${x.flags ? ` | flagged: ${x.flags}` : ""}${x.n > 1 ? ` | x${x.n} like it${x.first && x.last && x.first.getTime() !== x.last.getTime() ? `, ${day(x.first)} to ${day(x.last)}` : ""}` : ""}${hostOf.size > 1 ? ` | ${hostOf.get(x.upload_id)}` : ""}`;
   });
   const note = r.unknownKind ? `this case has no "${f.kind}" entries; searched instead: ${[...new Set(r.counts.map((k) => k.category))].join(", ") || "all types, with no match"}` : undefined;

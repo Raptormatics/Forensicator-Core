@@ -32,6 +32,8 @@ export async function ollamaGenerate(
     /** Read the reply as it is written. Needed for answers over 5 minutes: without it nothing
      *  arrives until the end, and Node's fetch gives up after 300 s whatever timeoutMs says. */
     stream?: boolean;
+    /** With stream: the reply so far, as it grows. */
+    onText?: (text: string) => void;
     /** Stops the request; Ollama stops generating when the connection closes. */
     signal?: AbortSignal;
   } = {}
@@ -61,7 +63,7 @@ export async function ollamaGenerate(
       }),
       signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
     });
-    if (opts.stream && res.ok) streamed = await readStream(res);
+    if (opts.stream && res.ok) streamed = await readStream(res, opts.onText);
   } catch (err) {
     if (opts.signal?.aborted) throw new OllamaError("Stopped.", err);
     if (err instanceof OllamaError) throw err;
@@ -89,7 +91,7 @@ export async function ollamaGenerate(
 }
 
 /** Joins a streamed reply: one JSON object a line, each with the next piece of text. */
-async function readStream(res: Response): Promise<string> {
+async function readStream(res: Response, onText?: (text: string) => void): Promise<string> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "", text = "", done = false;
@@ -107,6 +109,7 @@ async function readStream(res: Response): Promise<string> {
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     lines.forEach(line);
+    if (text) onText?.(text);
   }
   line(buffer);
   if (!done) throw new OllamaError("Ollama closed the connection before finishing its reply.");

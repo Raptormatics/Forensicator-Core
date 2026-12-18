@@ -121,19 +121,23 @@ export function completePlan(plan: Plan, available: SourceId[]): Plan {
       case "notes": return {};
     }
   };
+  // All of a case's data is selected by default: what the planner did not ask for gets a shorter
+  // read when there is a lot, or every question would wait for it.
+  const short = available.length > 3 ? { limit: 20 } : {};
   const added = available.filter((s) => !plan.steps.some((x) => x.source === s))
-    .map((source) => ({ source, filters: filtersFor(source), why: "selected by the analyst", added: true }));
+    .map((source) => ({ source, filters: { ...filtersFor(source), ...short }, why: "selected by the analyst", added: true }));
   // A single RAM or PCAP step limited to one kind hides the other half (a process's connections).
   const steps: PlanStep[] = plan.steps.map((s) => {
     if ((s.source !== "ram" && s.source !== "pcap") || plan.steps.filter((x) => x.source === s.source).length > 1) return s;
     const { kind: _kind, ...filters } = s.filters;
     return { ...s, filters };
   });
-  // Host artifacts asked for by one or two categories only: also a sweep of them all, or a question
-  // about a compromise is answered from, say, the configuration files alone.
+  // Host artifacts asked for only by category or by words: also a sweep of them all, or a question
+  // about a compromise is answered from the configuration files alone, and a search for the wrong
+  // word (useradd, on a Mac) becomes "there is no sign of it".
   const hostSteps = steps.filter((s) => s.source === "host");
-  const sweep: PlanStep[] = hostSteps.length > 0 && hostSteps.length <= 2 && hostSteps.every((s) => s.filters.kind)
-    ? [{ source: "host", filters: on, why: "the most notable of every type", added: true }] : [];
+  const sweep: PlanStep[] = hostSteps.length > 0 && hostSteps.every((s) => s.filters.kind || s.filters.text || s.filters.process)
+    ? [{ source: "host", filters: { ...on, ...(hostSteps.length > 2 ? { limit: 20 } : {}) }, why: "the most notable of every type", added: true }] : [];
   return { ...plan, steps: [...steps, ...sweep, ...added] };
 }
 

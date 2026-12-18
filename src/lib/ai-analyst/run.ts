@@ -95,9 +95,9 @@ export async function runAnswer(answerId: string): Promise<void> {
     const available = selected.filter((s) => manifest.sources.find((m) => m.id === s)?.available);
     if (!available.length) throw new Error("None of the selected sources has data in this case.");
 
-    const call = async (prompt: string, opts: { json?: boolean; maxTokens: number }) => {
+    const call = async (prompt: string, opts: { json?: boolean; maxTokens: number; onText?: (text: string) => void }) => {
       if (stop.signal.aborted) throw new Stopped();
-      return generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true, signal: stop.signal })
+      return generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true, onText: opts.onText, signal: stop.signal })
         .catch((e) => { throw stop.signal.aborted ? new Stopped() : e; });
     };
 
@@ -178,17 +178,27 @@ export async function runAnswer(answerId: string): Promise<void> {
     const n = trace.push({ step: trace.length, source: "synthesis", label: "Lead analyst", detail: "Writing the answer", status: "running" }) - 1;
     await save({});
     let reply: string;
+    // The answer is shown as it is written, its citations checked as they come.
+    const known = new Set(book.refs.keys());
+    const cite = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, book.refs.get(id)!])) as never;
+    let savedAt = 0, saving = false;
+    const onText = (text: string) => {
+      if (saving || Date.now() - savedAt < 1000) return;
+      const part = checkCitations(unfinished(text), known);
+      if (!part.text) return;
+      saving = true; savedAt = Date.now();
+      save({ content: part.text, citations: cite(part.used) }).catch(() => {}).finally(() => { saving = false; });
+    };
     try {
-      reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes }), { maxTokens: 3000 });
+      reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes }), { maxTokens: 3000, onText });
     } catch (e) {
       if (e instanceof Stopped) throw e;
       throw new Error(`The AI service did not answer: ${(e as Error).message}`);
     }
-    const checked = checkCitations(reply.replace(/^```(?:markdown)?\n?|```$/g, ""), new Set(book.refs.keys()));
+    const checked = checkCitations(unfence(reply), known);
     if (!checked.text) throw new Error("The AI service answered with nothing usable. Try again or rephrase the question.");
     trace[n] = { ...trace[n], status: "done", seconds: secs(t0), detail: `${checked.used.length} records cited${checked.dropped ? `, ${checked.dropped} made-up citations removed` : ""}` };
-    const cited = Object.fromEntries(checked.used.map((id) => [id, book.refs.get(id)!]));
-    await save({ status: "complete", content: checked.text, citations: cited as never, completedAt: new Date() });
+    await save({ status: "complete", content: checked.text, citations: cite(checked.used), completedAt: new Date() });
 
     await audit("complete", { cited: checked.used.length });
   } catch (e) {
@@ -205,6 +215,14 @@ export async function runAnswer(answerId: string): Promise<void> {
   } finally {
     clearInterval(watch);
   }
+}
+
+const unfence = (text: string) => text.replace(/^\s*```(?:markdown)?\n?|```\s*$/g, "");
+
+/** A reply still being written, without the citation or emphasis it stops in the middle of. */
+function unfinished(text: string): string {
+  const t = unfence(text).replace(/\[[^\]\n]{0,80}$/, "");
+  return (t.slice(t.lastIndexOf("\n") + 1).match(/\*\*/g)?.length ?? 0) % 2 ? t.replace(/\*\*(?=[^*]*$)/, "") : t;
 }
 
 /** What a search read, in words the model can't take for an incomplete search when it wasn't. */

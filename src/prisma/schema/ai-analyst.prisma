@@ -50,3 +50,18 @@ model AiMessage {
   @@index([conversationId, createdAt])
   @@map("ai_messages")
 }
+
+/// A question an analyst saved to use again. Personal: only its author sees it.
+model AiPrompt {
+  id          String   @id @default(uuid()) @db.Uuid
+  title       String
+  prompt      String   @db.Text
+  /// Context sources it selects, e.g. ["logs","ram"].
+  sources     String[] @default([])
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([createdById])
+  @@map("ai_prompts")
+}

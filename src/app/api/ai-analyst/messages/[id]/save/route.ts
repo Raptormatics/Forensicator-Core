@@ -1,10 +1,16 @@
 /** POST /api/ai-analyst/messages/[id]/save
  *    { as: "note" }                — the answer (with its question and citations) as a case note
- *    { as: "tasks", tasks: [...] } — chosen next steps as case tasks */
+ *    { as: "tasks", tasks: [...] } — chosen next steps as case tasks
+ *    { as: "report", reportId, title?, working? } — a section at the end of a draft report, in a new
+ *      revision marked AI-assisted; working: with its Gaps and Next steps */
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { analystConversation } from "@/lib/ai-analyst/access";
 import type { Citation } from "@/lib/ai-analyst/sources";
+import { answerSection } from "@/lib/ai-analyst/to-report";
+import { currentContent, loadReport } from "@/lib/report-studio/access";
+import type { JNode } from "@/lib/report-studio/doc";
+import { Prisma } from "@prisma/client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,5 +57,39 @@ export async function POST(req: NextRequest, props: Params) {
     return NextResponse.json({ ok: true, created: tasks.length }, { status: 201 });
   }
 
-  return NextResponse.json({ error: "Save as \"note\" or \"tasks\"." }, { status: 400 });
+  if (body.as === "report") {
+    const r = await loadReport(req, typeof body.reportId === "string" ? body.reportId : "", { write: true });
+    if (r instanceof NextResponse) return r;
+    if (r.kase.id !== caseId) return NextResponse.json({ error: "Report not found" }, { status: 404 });
+    const now = Date.now();
+    // Edits are autosaved every few seconds: a fresh one by someone else means they are writing.
+    if (r.report.workingById && r.report.workingById !== l.who.actor.id && r.report.workingAt && now - r.report.workingAt.getTime() < 2 * 60_000) {
+      const by = await prisma.user.findUnique({ where: { id: r.report.workingById }, select: { name: true, email: true } });
+      return NextResponse.json({ error: `${by?.name || by?.email || "Someone"} is editing this report. Try again in a few minutes.` }, { status: 409 });
+    }
+    const cur = await currentContent(r.report);
+    const content = (cur.content ?? { type: "doc", content: [] }) as JNode;
+    const title = (typeof body.title === "string" && body.title.trim() ? body.title : question?.content ?? "AI Analyst").replace(/\s+/g, " ").trim().slice(0, 160);
+    const section = answerSection(title, answer.content, (answer.citations ?? {}) as Record<string, Citation>, { working: body.working === true });
+    const base = r.report.latestRevision;
+    const saved = await prisma.$transaction(async (tx) => {
+      const u = await tx.caseReport.updateMany({
+        // workingAt: nobody autosaved between reading the text and adding to it.
+        where: { id: r.report.id, latestRevision: base, status: "draft", workingAt: r.report.workingAt },
+        data: { latestRevision: { increment: 1 }, workingContent: Prisma.DbNull, workingBase: null, workingById: null, workingAt: null },
+      });
+      if (!u.count) return null;
+      return tx.caseReportRevision.create({
+        data: {
+          reportId: r.report.id, number: base + 1, content: { ...content, content: [...(content.content ?? []), ...section.nodes] } as unknown as Prisma.InputJsonValue,
+          comment: `Added an AI Analyst answer: ${title}${cur.fromWorking ? " (with the unsaved edits)" : ""}`.slice(0, 500), aiAssisted: true, createdById: l.who.actor.id,
+        },
+      });
+    });
+    if (!saved) return NextResponse.json({ error: "The report changed just now. Try again." }, { status: 409 });
+    await audit("ai_analyst_save_report", { reportId: r.report.id, revision: saved.number, cited: section.cited });
+    return NextResponse.json({ ok: true, reportId: r.report.id, revision: saved.number, cited: section.cited }, { status: 201 });
+  }
+
+  return NextResponse.json({ error: "Save as \"note\", \"tasks\" or \"report\"." }, { status: 400 });
 }
