@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, CircleX, ClipboardList, Copy, Loader2, MessageSquarePlus,
-  NotebookPen, Send, Sparkles, Trash2, User,
+  NotebookPen, RotateCcw, Send, Sparkles, Square, Trash2, User,
 } from "lucide-react";
 import { AnswerMarkdown, kindLabel, nextSteps, type Citation } from "./answer-markdown";
 
@@ -150,6 +150,17 @@ export function AiAnalyst() {
     setBusy(false);
   }
 
+  /** Puts an unanswered question back in the box, with its context, to change or send again. */
+  function askAgain(answer: Message) {
+    const list = thread?.messages ?? [];
+    const q = list[list.findIndex((x) => x.id === answer.id) - 1];
+    if (!q) return;
+    setQuestion(q.content);
+    const s = q.sources.filter((x) => available.has(x) && allowedSource(x));
+    if (s.length) setSelected(new Set(s));
+    box.current?.focus();
+  }
+
   async function removeConversation(id: string) {
     if (!confirm("Delete this conversation? The audit log keeps a record of what was asked.")) return;
     try {
@@ -212,7 +223,7 @@ export function AiAnalyst() {
             {caseInfo && !thread && <CaseOverview info={caseInfo} />}
             {thread?.messages.map((m) => m.role === "user"
               ? <Question key={m.id} m={m} sources={info?.sources ?? []} />
-              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} />)}
+              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} onStopped={loadThread} onAskAgain={() => askAgain(m)} />)}
             <div ref={bottom} />
           </div>
         </div>
@@ -313,8 +324,9 @@ function Question({ m, sources }: { m: Message; sources: Info["sources"] }) {
   );
 }
 
-function Answer({ m, closed, caseId }: { m: Message; closed: boolean; caseId: string }) {
-  const running = !["complete", "failed"].includes(m.status);
+function Answer({ m, closed, caseId, onStopped, onAskAgain }: { m: Message; closed: boolean; caseId: string; onStopped: () => Promise<void>; onAskAgain: () => void }) {
+  const running = !["complete", "failed", "cancelled"].includes(m.status);
+  const [stopping, setStopping] = useState(false);
   const [showTrace, setShowTrace] = useState(false);
   const [showCites, setShowCites] = useState(false);
   const [taskPick, setTaskPick] = useState<string[] | null>(null);
@@ -324,6 +336,14 @@ function Answer({ m, closed, caseId }: { m: Message; closed: boolean; caseId: st
   const cites = m.citations ?? {};
   const steps = useMemo(() => (m.status === "complete" ? nextSteps(m.content) : []), [m.status, m.content]);
   const elapsed = m.completedAt && m.startedAt ? Math.round((new Date(m.completedAt).getTime() - new Date(m.startedAt).getTime()) / 1000) : null;
+
+  async function stop() {
+    setErr(null); setStopping(true);
+    try { await json(await fetch(`/api/ai-analyst/messages/${m.id}/cancel`, { method: "POST" })); }
+    catch (e) { setErr((e as Error).message); }
+    await onStopped();
+    setStopping(false);
+  }
 
   async function save(body: object, done: string) {
     setErr(null);
@@ -337,13 +357,29 @@ function Answer({ m, closed, caseId }: { m: Message; closed: boolean; caseId: st
       <div className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-3">
         {running && (
           <div className="space-y-2">
-            <p className="text-xs text-teal-300 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {STATUS_LABEL[m.status] ?? "Working"}…</p>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-teal-300 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {STATUS_LABEL[m.status] ?? "Working"}…</p>
+              <button onClick={stop} disabled={stopping} className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50">
+                {stopping ? <Loader2 className="h-3 w-3 animate-spin" /> : <Square className="h-3 w-3" />} {stopping ? "Cancelling…" : "Cancel"}
+              </button>
+            </div>
             <TraceList trace={m.trace ?? []} />
           </div>
         )}
+        {m.status === "cancelled" && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-zinc-400 flex items-center gap-2"><Square className="h-3.5 w-3.5 shrink-0" /> {m.error ?? "Stopped."}</p>
+              {!closed && <AskAgain onClick={onAskAgain} />}
+            </div>
+            <TraceList trace={m.trace ?? []} />
+          </div>
+        )}
+        {m.status !== "complete" && err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
         {m.status === "failed" && (
           <div className="space-y-2">
             <p className="text-xs text-red-300 flex items-start gap-2"><CircleX className="h-3.5 w-3.5 shrink-0 mt-px" /> {m.error ?? "The answer failed."}</p>
+            {!closed && <AskAgain onClick={onAskAgain} />}
             {(m.trace?.length ?? 0) > 0 && <TraceList trace={m.trace ?? []} />}
           </div>
         )}
@@ -389,6 +425,14 @@ function Answer({ m, closed, caseId }: { m: Message; closed: boolean; caseId: st
         )}
       </div>
     </div>
+  );
+}
+
+function AskAgain({ onClick }: { onClick: () => void }) {
+  return (
+    <button onClick={onClick} title="Put the question back in the box, to change or send again" className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:text-white">
+      <RotateCcw className="h-3 w-3" /> Edit and ask again
+    </button>
   );
 }
 

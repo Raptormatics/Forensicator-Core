@@ -48,7 +48,11 @@ gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
   OpenAI-compatible service may be on the next desk or on the internet.
 - **Access** follows the case: other organizations' cases are not found, read-only roles can read but
   not ask, closed cases accept no questions. Everyone with access to a case sees its conversations.
-- **Audit.** Each answer logs the provider, model, plan and the ids of every record retrieved for it.
+- **Audit.** Once case data has been sent to the model, the answer is logged however it ends: outcome,
+  provider, model, plan and the ids of every record retrieved for it.
+- **Cancelling** sets the row to cancelled; the runner watches the row, drops the connection to the
+  model (Ollama then stops generating) and never writes over it. Deleting the conversation does the
+  same. Anyone who may ask can cancel, since one answer is worked out at a time.
 - **Interrupted answers** (a restart) are failed when the job is picked up again, not retried.
 
 ## Core and Enterprise
@@ -63,7 +67,7 @@ replaces the sidebar, the case page and the case DELETE route: changes there are
 
 ## Not built
 
-Masking for cloud providers, a cancel button, saved custom prompts, sending an answer to Report
+Masking for cloud providers, saved custom prompts, sending an answer to Report
 Studio, bookmarks, and showing the answer as it is written.
 
 ## Signing in with a ChatGPT or Gemini account

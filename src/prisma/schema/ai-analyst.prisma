@@ -31,7 +31,7 @@ model AiMessage {
   content        String   @db.Text
   /// Context sources the analyst selected, e.g. ["findings","logs","ram"].
   sources        String[] @default([])
-  /// queued | planning | retrieving | analyzing | writing | complete | failed (answers only)
+  /// queued | planning | retrieving | analyzing | writing | complete | failed | cancelled (answers only)
   status         String   @default("complete")
   /// The planner's steps: [{ source, filters, why }].
   plan           Json?

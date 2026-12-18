@@ -5,8 +5,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { evidenceActor, caseFor, isClosed } from "@/lib/evidence/access";
 
-export async function analystCase(req: NextRequest, caseId: string, opts: { ask?: boolean } = {}) {
-  const who = await evidenceActor(req, { write: opts.ask });
+/** ask: put a question or change a conversation; stop: cancel an answer, also on a case closed since. */
+type Opts = { ask?: boolean; stop?: boolean };
+
+export async function analystCase(req: NextRequest, caseId: string, opts: Opts = {}) {
+  const who = await evidenceActor(req, { write: opts.ask || opts.stop });
   if (who instanceof NextResponse) {
     return who.status === 403 ? NextResponse.json({ error: "Your role can read AI conversations but not ask questions or change them." }, { status: 403 }) : who;
   }
@@ -16,7 +19,7 @@ export async function analystCase(req: NextRequest, caseId: string, opts: { ask?
   return { who, kase };
 }
 
-export async function analystConversation(req: NextRequest, id: string, opts: { ask?: boolean } = {}) {
+export async function analystConversation(req: NextRequest, id: string, opts: Opts = {}) {
   const conv = await prisma.aiConversation.findUnique({ where: { id } }).catch(() => null);
   if (!conv) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
   const l = await analystCase(req, conv.caseId, opts);

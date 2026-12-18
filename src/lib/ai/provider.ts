@@ -51,6 +51,8 @@ export async function generateAiCompletion(
     maxTokens?: number;
     /** Ollama: read the reply as it is written, for answers that take over 5 minutes. */
     stream?: boolean;
+    /** Stops the request. */
+    signal?: AbortSignal;
   } = {}
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
@@ -58,7 +60,7 @@ export async function generateAiCompletion(
   switch (config.provider) {
     case "ollama": {
       try {
-        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}), maxTokens: opts.maxTokens, stream: opts.stream });
+        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}), maxTokens: opts.maxTokens, stream: opts.stream, signal: opts.signal });
       } catch (err) {
         if (err instanceof OllamaError) throw new AiProviderError(err.message, err);
         throw err;
@@ -89,7 +91,7 @@ export async function generateAiCompletion(
         model: config.model,
         max_tokens: opts.maxTokens ? opts.maxTokens + REASONING_TOKENS : 1024,
         messages: [{ role: "user", content: prompt }],
-      });
+      }, opts.signal);
       const text = Array.isArray(data?.content) ? data.content.filter((b: { type?: string }) => b?.type === "text").map((b: { text?: string }) => b.text ?? "").join("") : undefined;
       if (typeof text !== "string" || !text.trim()) {
         throw new AiProviderError(data?.stop_reason === "max_tokens" ? `${config.model} used its whole reply allowance without writing an answer.` : "Anthropic returned no completion text.");
@@ -133,7 +135,7 @@ const REASONING_TOKENS = 4000;
 
 /** One question to an OpenAI-shaped chat API. `own`: OpenAI's models (also on Azure), which take
  *  max_completion_tokens. */
-async function chatCompletion(url: string, headers: Record<string, string>, model: object, prompt: string, timeoutMs: number, opts: { json?: boolean; maxTokens?: number }, service: { own: boolean; headroom: boolean }): Promise<string> {
+async function chatCompletion(url: string, headers: Record<string, string>, model: object, prompt: string, timeoutMs: number, opts: { json?: boolean; maxTokens?: number; signal?: AbortSignal }, service: { own: boolean; headroom: boolean }): Promise<string> {
   const limit = opts.maxTokens ? opts.maxTokens + (service.headroom ? REASONING_TOKENS : 0) : undefined;
   const body = (name: string, json: boolean) => ({
     ...model, messages: [{ role: "user", content: prompt }],
@@ -142,7 +144,7 @@ async function chatCompletion(url: string, headers: Record<string, string>, mode
   let name = service.own ? "max_completion_tokens" : "max_tokens", json = !!opts.json;
   let data: any;
   for (let tries = 0; ; tries++) {
-    try { data = await postJson(url, timeoutMs, headers, body(name, json)); break; }
+    try { data = await postJson(url, timeoutMs, headers, body(name, json), opts.signal); break; }
     catch (e) {
       // Newer models take only max_completion_tokens, older services only max_tokens; some have no
       // JSON mode (the prompt asks for JSON anyway).
@@ -165,7 +167,8 @@ async function postJson(
   url: string,
   timeoutMs: number,
   headers: Record<string, string>,
-  body: unknown
+  body: unknown,
+  signal?: AbortSignal,
 ): Promise<any> {
   const until = Date.now() + timeoutMs;
   for (let tries = 0; ; tries++) {
@@ -175,10 +178,11 @@ async function postJson(
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(Math.max(1, until - Date.now())),
+        signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, until - Date.now())), ...(signal ? [signal] : [])]),
       });
       text = await res.text();
     } catch (err) {
+      if (signal?.aborted) throw new AiProviderError("Stopped.", err);
       if (Date.now() >= until) throw new AiProviderError(`${new URL(url).host} did not finish within ${Math.max(1, Math.round(timeoutMs / 60_000))} minutes.`, err);
       throw new AiProviderError(`Could not reach ${url}. Check the host/endpoint configuration in Settings.`, err);
     }
@@ -188,7 +192,11 @@ async function postJson(
     // Rate limits (free plans allow a few requests a minute) and brief outages: wait and try again.
     const wait = Math.min(60, Number(res.headers.get("retry-after")) || 10 * 2 ** tries) * 1000;
     if ([429, 502, 503, 529].includes(res.status) && tries < 3 && Date.now() + wait < until && !/insufficient_quota|billing/i.test(text)) {
-      await new Promise((r) => setTimeout(r, wait));
+      await new Promise<void>((r) => {
+        const done = () => { clearTimeout(t); signal?.removeEventListener("abort", done); r(); };
+        const t = setTimeout(done, wait);
+        signal?.addEventListener("abort", done);
+      });
       continue;
     }
     throw new AiProviderError(`${url} returned ${res.status} ${res.statusText}: ${text.slice(0, 500)}`, undefined, res.status);

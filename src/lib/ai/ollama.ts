@@ -32,6 +32,8 @@ export async function ollamaGenerate(
     /** Read the reply as it is written. Needed for answers over 5 minutes: without it nothing
      *  arrives until the end, and Node's fetch gives up after 300 s whatever timeoutMs says. */
     stream?: boolean;
+    /** Stops the request; Ollama stops generating when the connection closes. */
+    signal?: AbortSignal;
   } = {}
 ): Promise<string> {
   const url = `${config.host.replace(/\/+$/, "")}/api/generate`;
@@ -57,10 +59,11 @@ export async function ollamaGenerate(
         // the output on thinking and leave the answer empty. Only false is sent (any model accepts it).
         ...(opts.think === false ? { think: false } : {}),
       }),
-      signal: controller.signal,
+      signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
     });
     if (opts.stream && res.ok) streamed = await readStream(res);
   } catch (err) {
+    if (opts.signal?.aborted) throw new OllamaError("Stopped.", err);
     if (err instanceof OllamaError) throw err;
     if (controller.signal.aborted) {
       throw new OllamaError(`Ollama (model "${config.model}") did not finish within ${Math.round(timeoutMs / 60_000)} minutes. Ask for less at once, or use a faster model.`, err);

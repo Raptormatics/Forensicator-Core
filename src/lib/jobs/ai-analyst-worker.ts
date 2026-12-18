@@ -35,6 +35,12 @@ export function ensureAnalystWorker(): void {
   console.log("[ai-analyst-worker] started");
 }
 
+/** Takes an answer nobody has started on out of the queue (one being worked on stops by itself). */
+export async function dequeueAnswer(answerId: string): Promise<void> {
+  const job = await queue().getJob(answerId);
+  if (job && !(await job.isActive())) await job.remove().catch(() => {}); // just started: it stops itself
+}
+
 export async function enqueueAnswer(answerId: string): Promise<void> {
   ensureAnalystWorker();
   await queue().add("answer", { answerId }, { jobId: answerId });

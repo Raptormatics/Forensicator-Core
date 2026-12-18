@@ -19,6 +19,12 @@ export const PROVIDER_NAME: Record<string, string> = { ollama: "Ollama", openai:
 const SINGLE_PASS_CHARS = 45_000;
 /** For one model call. */
 const TIMEOUT_MS = 15 * 60_000;
+/** Statuses of an answer still being worked on. The others: complete, failed, cancelled. */
+export const RUNNING = ["queued", "planning", "retrieving", "analyzing", "writing"];
+
+/** The answer was cancelled, or its conversation deleted, while it was worked on. */
+class Stopped extends Error {}
+
 export const INTERRUPTED = "The answer was interrupted (the server restarted or the AI service stopped responding). Ask again.";
 
 export type TraceStep = {
@@ -28,7 +34,7 @@ export type TraceStep = {
 
 export async function runAnswer(answerId: string): Promise<void> {
   const answer = await prisma.aiMessage.findUnique({ where: { id: answerId }, include: { conversation: true } });
-  if (!answer || answer.role !== "assistant" || answer.status === "complete" || answer.status === "failed") return;
+  if (!answer || answer.role !== "assistant" || !RUNNING.includes(answer.status)) return;
   if (answer.status !== "queued") {
     // Picked up again after the process that was answering it died. Not restarted: if the answer
     // itself exhausted the server, it would do so again.
@@ -37,7 +43,30 @@ export async function runAnswer(answerId: string): Promise<void> {
   }
   const conv = answer.conversation;
   const trace: TraceStep[] = [];
-  const save = (data: Record<string, unknown>) => prisma.aiMessage.update({ where: { id: answerId }, data: { ...data, trace: trace as never } });
+  // Someone may stop the answer, or delete the conversation, at any moment, from any process: the
+  // row says so. It is watched while the model works, and never written over once stopped.
+  const stop = new AbortController();
+  const save = async (data: Record<string, unknown>) => {
+    const r = await prisma.aiMessage.updateMany({ where: { id: answerId, status: { in: RUNNING } }, data: { ...data, trace: trace as never } });
+    if (!r.count) { stop.abort(); throw new Stopped(); }
+  };
+  const watch = setInterval(() => {
+    prisma.aiMessage.findUnique({ where: { id: answerId }, select: { status: true } })
+      .then((m) => { if (!m || m.status === "cancelled") stop.abort(); }).catch(() => {});
+  }, 1500);
+
+  // What the model was shown, once it has been: logged however the answer ends.
+  let shown: Record<string, unknown> | null = null;
+  const audit = async (outcome: "complete" | "failed" | "cancelled", more: Record<string, unknown> = {}) => {
+    if (!shown) return;
+    await prisma.auditLog.create({
+      data: {
+        actorId: answer.createdById, actorEmail: conv.createdByEmail, action: "ai_analyst_answer", resourceType: "case", resourceId: conv.caseId,
+        organizationId: conv.organizationId,
+        metadata: { conversationId: conv.id, messageId: answerId, outcome, ...shown, ...more, seconds: secs(answer.createdAt.getTime()) } as never,
+      },
+    }).catch((e) => console.error("[ai-analyst] audit log:", e));
+  };
 
   try {
     const kase = await prisma.case.findUnique({ where: { id: conv.caseId }, select: { status: true } });
@@ -66,8 +95,11 @@ export async function runAnswer(answerId: string): Promise<void> {
     const available = selected.filter((s) => manifest.sources.find((m) => m.id === s)?.available);
     if (!available.length) throw new Error("None of the selected sources has data in this case.");
 
-    const call = (prompt: string, opts: { json?: boolean; maxTokens: number }) =>
-      generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true });
+    const call = async (prompt: string, opts: { json?: boolean; maxTokens: number }) => {
+      if (stop.signal.aborted) throw new Stopped();
+      return generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true, signal: stop.signal })
+        .catch((e) => { throw stop.signal.aborted ? new Stopped() : e; });
+    };
 
     // 1. Plan.
     let t0 = Date.now();
@@ -105,7 +137,15 @@ export async function runAnswer(answerId: string): Promise<void> {
       }
     }
     for (const s of SOURCE_IDS) if (!selected.includes(s) && manifest.sources.find((m) => m.id === s)?.available) coverage.push(`- ${s}: NOT searched (the case has this data, but the analyst did not select it)`);
+    await save({});
     if (!results.length) throw new Error("The planned searches found no matching rows. Try broader wording or more sources.");
+
+    shown = {
+      provider: ai.provider, model: ai.model, sources: available,
+      steps: plan.steps.map((s) => ({ source: s.source, filters: s.filters })),
+      // Every record id given to the model, by kind (chain of custody of the AI's input).
+      recordsSent: [...book.refs.values()].reduce<Record<string, string[]>>((a, c) => ((a[c.kind] ??= []).push(c.id), a), {}),
+    };
 
     // 3. Source analysts, when the rows don't fit one prompt.
     const evidenceText = results.map((r) => `### ${r.label} (${r.read})\n${r.lines.join("\n")}`).join("\n\n");
@@ -123,6 +163,7 @@ export async function runAnswer(answerId: string): Promise<void> {
           notes.push(`### ${r.label}\n${reply.trim()}`);
           trace[n] = { ...trace[n], status: "done", seconds: secs(t0) };
         } catch (e) {
+          if (e instanceof Stopped) throw e;
           trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
         }
       }
@@ -140,6 +181,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     try {
       reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes }), { maxTokens: 3000 });
     } catch (e) {
+      if (e instanceof Stopped) throw e;
       throw new Error(`The AI service did not answer: ${(e as Error).message}`);
     }
     const checked = checkCitations(reply.replace(/^```(?:markdown)?\n?|```$/g, ""), new Set(book.refs.keys()));
@@ -148,24 +190,20 @@ export async function runAnswer(answerId: string): Promise<void> {
     const cited = Object.fromEntries(checked.used.map((id) => [id, book.refs.get(id)!]));
     await save({ status: "complete", content: checked.text, citations: cited as never, completedAt: new Date() });
 
-    await prisma.auditLog.create({
-      data: {
-        actorId: answer.createdById, actorEmail: conv.createdByEmail, action: "ai_analyst_answer", resourceType: "case", resourceId: conv.caseId,
-        organizationId: conv.organizationId,
-        metadata: {
-          conversationId: conv.id, messageId: answerId, provider: ai.provider, model: ai.model, sources: available,
-          steps: plan.steps.map((s) => ({ source: s.source, filters: s.filters })),
-          // What the model was shown: every record id given to it, by kind (chain of custody of the AI's input).
-          recordsSent: [...book.refs.values()].reduce<Record<string, string[]>>((a, c) => ((a[c.kind] ??= []).push(c.id), a), {}),
-          cited: checked.used.length, seconds: secs(answer.createdAt.getTime()),
-        } as never,
-      },
-    }).catch((e) => console.error("[ai-analyst] audit log:", e));
+    await audit("complete", { cited: checked.used.length });
   } catch (e) {
+    if (e instanceof Stopped) {
+      await audit("cancelled");
+      console.log(`[ai-analyst] answer ${answerId} stopped`);
+      return;
+    }
     const message = e instanceof Error ? e.message : "Unknown error";
     for (const t of trace) if (t.status === "running") t.status = "failed";
     await save({ status: "failed", error: message.slice(0, 2000), completedAt: new Date() }).catch(() => {});
+    await audit("failed", { error: message.slice(0, 500) });
     console.error(`[ai-analyst] answer ${answerId} failed:`, message);
+  } finally {
+    clearInterval(watch);
   }
 }
 

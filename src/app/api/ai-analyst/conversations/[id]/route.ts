@@ -4,14 +4,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { analystConversation, STALE_MS } from "@/lib/ai-analyst/access";
-import { INTERRUPTED } from "@/lib/ai-analyst/run";
+import { INTERRUPTED, RUNNING } from "@/lib/ai-analyst/run";
 import { ensureAnalystWorker } from "@/lib/jobs/ai-analyst-worker";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ id: string }> };
-const RUNNING = ["queued", "planning", "retrieving", "analyzing", "writing"];
 
 export async function GET(req: NextRequest, props: Params) {
   const { id } = await props.params;

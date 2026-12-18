@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { analystConversation } from "@/lib/ai-analyst/access";
+import { RUNNING } from "@/lib/ai-analyst/run";
 import { ask, checkAsk } from "@/lib/ai-analyst/ask";
 
 export const runtime = "nodejs";
@@ -14,7 +15,7 @@ export async function POST(req: NextRequest, props: Params) {
   const { id } = await props.params;
   const l = await analystConversation(req, id, { ask: true });
   if (l instanceof NextResponse) return l;
-  const busy = await prisma.aiMessage.count({ where: { conversationId: id, status: { in: ["queued", "planning", "retrieving", "analyzing", "writing"] } } });
+  const busy = await prisma.aiMessage.count({ where: { conversationId: id, status: { in: RUNNING } } });
   if (busy) return NextResponse.json({ error: "Wait for the current answer before asking the next question." }, { status: 409 });
   const q = await checkAsk(l.who.actor, l.conv.organizationId, await req.json().catch(() => null));
   if (q instanceof NextResponse) return q;
