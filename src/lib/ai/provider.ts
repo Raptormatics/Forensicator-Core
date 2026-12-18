@@ -43,14 +43,20 @@ const ANTHROPIC_BASE = "https://api.anthropic.com";
 export async function generateAiCompletion(
   config: AiProviderConfig,
   prompt: string,
-  opts: { timeoutMs?: number; contextTokens?: number; think?: boolean } = {}
+  opts: {
+    timeoutMs?: number; contextTokens?: number; think?: boolean;
+    /** Ask for a JSON object reply (Ollama format, OpenAI response_format; Anthropic: the prompt asks). */
+    json?: boolean;
+    /** Longest reply, in tokens, where the API takes a limit (Anthropic needs one; default 1024). */
+    maxTokens?: number;
+  } = {}
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
 
   switch (config.provider) {
     case "ollama": {
       try {
-        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think });
+        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}) });
       } catch (err) {
         if (err instanceof OllamaError) throw new AiProviderError(err.message, err);
         throw err;
@@ -66,6 +72,8 @@ export async function generateAiCompletion(
       }, {
         model: config.model,
         messages: [{ role: "user", content: prompt }],
+        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
       });
       const content = data?.choices?.[0]?.message?.content;
       if (typeof content !== "string" || !content.trim()) {
@@ -81,6 +89,8 @@ export async function generateAiCompletion(
         "api-key": config.apiKey,
       }, {
         messages: [{ role: "user", content: prompt }],
+        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
       });
       const content = data?.choices?.[0]?.message?.content;
       if (typeof content !== "string" || !content.trim()) {
@@ -97,10 +107,10 @@ export async function generateAiCompletion(
         "anthropic-version": "2023-06-01",
       }, {
         model: config.model,
-        max_tokens: 1024,
+        max_tokens: opts.maxTokens ?? 1024,
         messages: [{ role: "user", content: prompt }],
       });
-      const text = data?.content?.[0]?.text;
+      const text = Array.isArray(data?.content) ? data.content.filter((b: { type?: string }) => b?.type === "text").map((b: { text?: string }) => b.text ?? "").join("") : undefined;
       if (typeof text !== "string" || !text.trim()) {
         throw new AiProviderError("Anthropic returned no completion text.");
       }

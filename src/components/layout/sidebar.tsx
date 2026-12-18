@@ -80,6 +80,7 @@ const NAV: NavItem[] = [
     children: [
       { label: "Sigma Detections", href: "/intelligence/sigma" },
       { label: "Correlations",     href: "/intelligence/correlations" },
+      { label: "AI Analyst",       href: "/intelligence/ai-analyst" },
     ],
   },
   {

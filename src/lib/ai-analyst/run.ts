@@ -1,0 +1,173 @@
+/**
+ * Answering one AI Analyst question: plan → retrieve → (source analysts) → synthesis. Progress is
+ * written to the answer's row as it goes (status and trace), so the page can show what the agents
+ * are doing while it polls. Runs on the forensicator-ai-analyst queue (see jobs/ai-analyst-worker).
+ */
+import { prisma } from "@/lib/db/prisma";
+import { getAiConfig } from "@/lib/settings/system";
+import { generateAiCompletion, AiProviderError } from "@/lib/ai/provider";
+import { CLOSED_STATUS } from "@/lib/cases/case-lock";
+import { CaseContext, RefBook, caseManifest, manifestText, retrieve, SOURCE_IDS, type SourceId } from "./sources";
+import { analystPrompt, checkCitations, completePlan, contextTokensFor, describeFilters, parsePlan, planPrompt, synthesisPrompt, type Plan, type Turn } from "./agents";
+import { prepareEvidence } from "./policy";
+
+export const PROVIDER_NAME: Record<string, string> = { ollama: "Ollama", openai: "OpenAI", openai_compatible: "an OpenAI-compatible service", azure_openai: "Azure OpenAI", anthropic: "Anthropic" };
+/** A local Ollama or a self-hosted OpenAI-compatible service keeps case data in your network. */
+export const isExternal = (provider: string) => provider !== "ollama" && provider !== "openai_compatible";
+
+/** Evidence up to this size goes straight to synthesis; more is read by source analysts first. */
+const SINGLE_PASS_CHARS = 28_000;
+const TIMEOUT_MS = 300_000;
+export const INTERRUPTED = "The answer was interrupted (the server restarted or the AI service stopped responding). Ask again.";
+
+export type TraceStep = {
+  step: number; source: SourceId | "plan" | "synthesis"; label: string; detail: string;
+  status: "running" | "done" | "failed"; rows?: number; total?: number | null; seconds?: number; note?: string;
+};
+
+export async function runAnswer(answerId: string): Promise<void> {
+  const answer = await prisma.aiMessage.findUnique({ where: { id: answerId }, include: { conversation: true } });
+  if (!answer || answer.role !== "assistant" || answer.status === "complete" || answer.status === "failed") return;
+  if (answer.status !== "queued") {
+    // Picked up again after the process that was answering it died. Not restarted: if the answer
+    // itself exhausted the server, it would do so again.
+    await prisma.aiMessage.update({ where: { id: answerId }, data: { status: "failed", error: INTERRUPTED, completedAt: new Date() } });
+    return;
+  }
+  const conv = answer.conversation;
+  const trace: TraceStep[] = [];
+  const save = (data: Record<string, unknown>) => prisma.aiMessage.update({ where: { id: answerId }, data: { ...data, trace: trace as never } });
+
+  try {
+    const kase = await prisma.case.findUnique({ where: { id: conv.caseId }, select: { status: true } });
+    if (!kase) throw new Error("The case no longer exists.");
+    if (kase.status === CLOSED_STATUS) throw new Error("The case was closed before the question was answered.");
+    const { enabled, ...ai } = await getAiConfig();
+    if (!enabled) throw new Error("AI is not set up: an administrator can set it up in Settings → AI Analysis.");
+    const prep = await prepareEvidence(conv.organizationId, { external: isExternal(ai.provider) });
+
+    // The question is the user message just before this answer; earlier pairs are the history.
+    const thread = await prisma.aiMessage.findMany({ where: { conversationId: conv.id, createdAt: { lte: answer.createdAt } }, orderBy: { createdAt: "asc" } });
+    let qIndex = -1;
+    for (let i = thread.length - 1; i >= 0 && qIndex < 0; i--) if (thread[i].role === "user") qIndex = i;
+    const question = thread[qIndex]?.content ?? "";
+    const turns: Turn[] = [];
+    for (let i = 0; i < qIndex; i++) {
+      const next = thread[i + 1];
+      if (thread[i].role === "user" && next?.role === "assistant" && next.status === "complete") turns.push({ question: thread[i].content, answer: next.content });
+    }
+    const recent = turns.slice(-3);
+
+    await save({ status: "planning", startedAt: new Date(), provider: ai.provider, model: ai.model });
+    const ctx = new CaseContext(conv.caseId);
+    const manifest = await caseManifest(ctx);
+    const selected = (answer.sources as string[]).filter((s): s is SourceId => (SOURCE_IDS as string[]).includes(s));
+    const available = selected.filter((s) => manifest.sources.find((m) => m.id === s)?.available);
+    if (!available.length) throw new Error("None of the selected sources has data in this case.");
+
+    const call = (prompt: string, opts: { json?: boolean; maxTokens: number }) =>
+      generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens });
+
+    // 1. Plan.
+    let t0 = Date.now();
+    trace.push({ step: 0, source: "plan", label: "Planner", detail: "Choosing what to read", status: "running" });
+    await save({});
+    let plan: Plan;
+    try {
+      const reply = await call(prep(planPrompt({ question, manifest: manifestText(manifest, available), selected: available, turns: recent })), { json: true, maxTokens: 800 });
+      plan = completePlan(parsePlan(reply, available), available);
+    } catch (e) {
+      if (!(e instanceof AiProviderError)) throw e;
+      throw new Error(`The AI service did not answer: ${e.message}`);
+    }
+    trace[0] = { ...trace[0], status: "done", seconds: secs(t0), detail: plan.fallback ? "The planner's reply was not usable: reading each selected source" : plan.approach || `${plan.steps.length} steps`, note: plan.fallback ? "fallback" : undefined };
+
+    // 2. Retrieve.
+    await save({ status: "retrieving", plan: plan as never });
+    const book = new RefBook();
+    const coverage: string[] = [];
+    const given = new Set<string>(); // rows already read by an earlier step are not repeated
+    const results: { label: string; why: string; lines: string[]; total: number | null }[] = [];
+    for (const [i, step] of plan.steps.entries()) {
+      t0 = Date.now();
+      const n = trace.push({ step: i + 1, source: step.source, label: step.source, detail: `${describeFilters(step.filters)}${step.why ? ` · ${step.why}` : ""}`, status: "running" }) - 1;
+      await save({});
+      try {
+        const r = await retrieve(ctx, step.source, step.filters, book);
+        trace[n] = { ...trace[n], label: r.label, status: "done", rows: r.rows, total: r.total, seconds: secs(t0), note: r.note };
+        coverage.push(`- ${r.label}, ${describeFilters(step.filters)}: ${r.rows} rows read${r.total !== null ? ` of ${r.total} matching` : ""}${r.note ? ` (${r.note})` : ""}`);
+        const fresh = r.lines.filter((l) => { const id = l.slice(0, l.indexOf("]")); if (given.has(id)) return false; given.add(id); return true; });
+        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fresh.map(prep), total: r.total });
+      } catch (e) {
+        trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
+        coverage.push(`- ${step.source}, ${describeFilters(step.filters)}: the search FAILED, nothing was read`);
+      }
+    }
+    for (const s of SOURCE_IDS) if (!selected.includes(s) && manifest.sources.find((m) => m.id === s)?.available) coverage.push(`- ${s}: NOT searched (the case has this data, but the analyst did not select it)`);
+    if (!results.length) throw new Error("The planned searches found no matching rows. Try broader wording or more sources.");
+
+    // 3. Source analysts, when the rows don't fit one prompt.
+    const evidenceText = results.map((r) => `### ${r.label}${r.total && r.total > r.lines.length ? ` (${r.lines.length} of ${r.total} matching rows)` : ""}\n${r.lines.join("\n")}`).join("\n\n");
+    let evidence = evidenceText;
+    let fromNotes = false;
+    if (evidenceText.length > SINGLE_PASS_CHARS) {
+      await save({ status: "analyzing" });
+      const notes: string[] = [];
+      for (const r of results) {
+        t0 = Date.now();
+        const n = trace.push({ step: trace.length, source: "synthesis", label: `Analyst: ${r.label}`, detail: `Reading ${r.lines.length} rows`, status: "running" }) - 1;
+        await save({});
+        try {
+          const reply = await call(analystPrompt({ question, label: r.label, why: r.why, lines: r.lines, total: r.total }), { maxTokens: 700 });
+          notes.push(`### ${r.label}\n${reply.trim()}`);
+          trace[n] = { ...trace[n], status: "done", seconds: secs(t0) };
+        } catch (e) {
+          trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
+        }
+      }
+      if (!notes.length) throw new Error("No source analyst could read its rows: the AI service did not answer.");
+      evidence = notes.join("\n\n");
+      fromNotes = true;
+    }
+
+    // 4. Synthesis.
+    await save({ status: "writing" });
+    t0 = Date.now();
+    const n = trace.push({ step: trace.length, source: "synthesis", label: "Lead analyst", detail: "Writing the answer", status: "running" }) - 1;
+    await save({});
+    let reply: string;
+    try {
+      reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes }), { maxTokens: 3000 });
+    } catch (e) {
+      throw new Error(`The AI service did not answer: ${(e as Error).message}`);
+    }
+    const checked = checkCitations(reply.replace(/^```(?:markdown)?\n?|```$/g, ""), new Set(book.refs.keys()));
+    if (!checked.text) throw new Error("The AI service answered with nothing usable. Try again or rephrase the question.");
+    trace[n] = { ...trace[n], status: "done", seconds: secs(t0), detail: `${checked.used.length} records cited${checked.dropped ? `, ${checked.dropped} made-up citations removed` : ""}` };
+    const cited = Object.fromEntries(checked.used.map((id) => [id, book.refs.get(id)!]));
+    await save({ status: "complete", content: checked.text, citations: cited as never, completedAt: new Date() });
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: answer.createdById, actorEmail: conv.createdByEmail, action: "ai_analyst_answer", resourceType: "case", resourceId: conv.caseId,
+        organizationId: conv.organizationId,
+        metadata: {
+          conversationId: conv.id, messageId: answerId, provider: ai.provider, model: ai.model, sources: available,
+          steps: plan.steps.map((s) => ({ source: s.source, filters: s.filters })),
+          // What the model was shown: every record id given to it, by kind (chain of custody of the AI's input).
+          recordsSent: [...book.refs.values()].reduce<Record<string, string[]>>((a, c) => ((a[c.kind] ??= []).push(c.id), a), {}),
+          cited: checked.used.length, seconds: secs(answer.createdAt.getTime()),
+        } as never,
+      },
+    }).catch((e) => console.error("[ai-analyst] audit log:", e));
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "Unknown error";
+    for (const t of trace) if (t.status === "running") t.status = "failed";
+    await save({ status: "failed", error: message.slice(0, 2000), completedAt: new Date() }).catch(() => {});
+    console.error(`[ai-analyst] answer ${answerId} failed:`, message);
+  }
+}
+
+function secs(since: number): number {
+  return Math.round((Date.now() - since) / 100) / 10;
+}

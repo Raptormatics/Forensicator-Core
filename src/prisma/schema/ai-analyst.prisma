@@ -1,0 +1,52 @@
+// AI Analyst (Intelligence → AI Analyst): an analyst's questions about one case, answered by a
+// planner and source agents over the case's data. See docs/design/ai-analyst.md.
+//
+// caseId is a plain column (no relation), as CaseReport: Case lives in shared-models.prisma, which
+// the Enterprise overlay replaces. Conversations are deleted with their case (cases/[id] DELETE).
+
+/// One thread of questions about a case.
+model AiConversation {
+  id             String   @id @default(uuid()) @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  title          String
+  createdById    String   @map("created_by_id") @db.Uuid
+  createdByEmail String   @map("created_by_email")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  messages AiMessage[]
+
+  @@index([caseId])
+  @@map("ai_conversations")
+}
+
+/// A question (role "user") or its answer (role "assistant"). An answer records what the agents
+/// did (plan, trace), what they were allowed to read (sources) and what it cites.
+model AiMessage {
+  id             String   @id @default(uuid()) @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String   @db.Text
+  /// Context sources the analyst selected, e.g. ["findings","logs","ram"].
+  sources        String[] @default([])
+  /// queued | planning | retrieving | analyzing | writing | complete | failed (answers only)
+  status         String   @default("complete")
+  /// The planner's steps: [{ source, filters, why }].
+  plan           Json?
+  /// What each step did: [{ step, source, label, rows, refs, seconds, note }].
+  trace          Json?
+  /// Citation id → record: { "L3": { kind, id, label, detail, href } }.
+  citations      Json?
+  error          String?  @db.Text
+  provider       String?
+  model          String?
+  createdById    String?  @map("created_by_id") @db.Uuid
+  startedAt      DateTime? @map("started_at")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([conversationId, createdAt])
+  @@map("ai_messages")
+}
