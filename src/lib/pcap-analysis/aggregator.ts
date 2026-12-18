@@ -4,17 +4,23 @@
  * packet count — this is what lets a large capture stream through without
  * buffering every packet.
  */
+import net from "net";
 import type { AggregationResult, ConversationAgg, CredentialHit, DnsQueryAgg, PacketFields } from "./types";
 
 /**
- * v1 is IPv4-only (see types.ts / the module-level plan). Anything that
- * doesn't parse as a dotted-quad IPv4 address (including IPv6) is treated
- * as "skip" here — safer than accidentally aggregating/IOC-upserting a
- * malformed or IPv6 value the rest of this module doesn't handle.
+ * Not a public address: private, loopback, link-local, multicast or reserved, IPv4 or IPv6.
+ * Anything that isn't an address is treated as private too, so it is never recorded as an IOC.
  */
 export function isPrivateIp(ip: string): boolean {
+  if (isIPv6(ip)) {
+    const v6 = ip.toLowerCase();
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v6);
+    if (mapped) return isPrivateIp(mapped[1]);
+    // Global unicast is 2000::/3; 2001:db8::/32 in it is for documentation.
+    return !/^[23][0-9a-f]{3}:/.test(v6) || /^2001:0?db8:/.test(v6);
+  }
   const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return true; // not IPv4-shaped — treat as non-public/skip
+  if (!m) return true; // not an address
   const [a, b] = [Number(m[1]), Number(m[2])];
   if (a === 10) return true;                          // 10.0.0.0/8
   if (a === 172 && b >= 16 && b <= 31) return true;    // 172.16.0.0/12
@@ -26,9 +32,7 @@ export function isPrivateIp(ip: string): boolean {
   return false;
 }
 
-function isIPv4(ip: string): boolean {
-  return /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip);
-}
+const isIPv6 = (ip: string) => net.isIPv6(ip);
 
 /** Sorts the two endpoints so A->B and B->A traffic land in the same row. */
 function conversationKey(ipA: string, portA: number | null, ipB: string, portB: number | null): {
@@ -67,8 +71,8 @@ export async function aggregate(stream: AsyncGenerator<PacketFields>): Promise<A
       if (!captureEnd || ts > captureEnd) captureEnd = ts;
     }
 
-    // ── Conversation aggregation (IPv4 TCP/UDP only) ──────────────────────
-    if (pkt.ipSrc && pkt.ipDst && isIPv4(pkt.ipSrc) && isIPv4(pkt.ipDst)) {
+    // ── Conversation aggregation (IPv4 and IPv6) ──────────────────────
+    if (pkt.ipSrc && pkt.ipDst && net.isIP(pkt.ipSrc) && net.isIP(pkt.ipDst)) {
       const protocol: ConversationAgg["protocol"] =
         pkt.tcpSrcPort !== null || pkt.tcpDstPort !== null ? "tcp" :
         pkt.udpSrcPort !== null || pkt.udpDstPort !== null ? "udp" : "other";

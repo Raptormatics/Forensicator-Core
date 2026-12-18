@@ -36,6 +36,9 @@ const FIELD_LIST = [
   "http.authorization",
   "ftp.request.command",
   "ftp.request.arg",
+  "ipv6.src",
+  "ipv6.dst",
+  "ipv6.nxt",
 ] as const;
 
 function parseNum(v: string): number | null {
@@ -53,9 +56,10 @@ function parseLine(line: string): PacketFields {
   return {
     timeEpoch:          parseNum(cols[0]),
     frameLen:           parseNum(cols[1]),
-    ipSrc:              parseStr(cols[2]),
-    ipDst:              parseStr(cols[3]),
-    ipProto:            parseStr(cols[4]),
+    // A packet has one or the other (a tunnelled one both: the outer IPv4 pair is used).
+    ipSrc:              parseStr(cols[2]) ?? parseStr(cols[18] ?? ""),
+    ipDst:              parseStr(cols[3]) ?? parseStr(cols[19] ?? ""),
+    ipProto:            parseStr(cols[4]) ?? parseStr(cols[20] ?? ""),
     tcpSrcPort:         parseNum(cols[5]),
     tcpDstPort:         parseNum(cols[6]),
     udpSrcPort:         parseNum(cols[7]),
