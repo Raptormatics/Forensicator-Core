@@ -25,13 +25,23 @@ export class OllamaError extends Error {
 export async function ollamaGenerate(
   config: OllamaConfig,
   prompt: string,
-  opts: { timeoutMs?: number; format?: "json"; contextTokens?: number; think?: boolean } = {}
+  opts: {
+    timeoutMs?: number; format?: "json"; contextTokens?: number; think?: boolean;
+    /** Longest reply, in tokens. */
+    maxTokens?: number;
+    /** Read the reply as it is written. Needed for answers over 5 minutes: without it nothing
+     *  arrives until the end, and Node's fetch gives up after 300 s whatever timeoutMs says. */
+    stream?: boolean;
+  } = {}
 ): Promise<string> {
   const url = `${config.host.replace(/\/+$/, "")}/api/generate`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 120_000);
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const options = { ...(opts.contextTokens ? { num_ctx: opts.contextTokens } : {}), ...(opts.maxTokens ? { num_predict: opts.maxTokens } : {}) };
 
   let res: Response;
+  let streamed: string | null = null;
   try {
     res = await fetch(url, {
       method: "POST",
@@ -39,17 +49,22 @@ export async function ollamaGenerate(
       body: JSON.stringify({
         model: config.model,
         prompt,
-        stream: false,
+        stream: !!opts.stream,
         ...(opts.format ? { format: opts.format } : {}),
         // Ollama's default context is small; a long prompt (a report section's facts) needs more.
-        ...(opts.contextTokens ? { options: { num_ctx: opts.contextTokens } } : {}),
+        ...(Object.keys(options).length ? { options } : {}),
         // Thinking models (gemma4, qwen3…) think first by default: slow, and a long prompt can use up
         // the output on thinking and leave the answer empty. Only false is sent (any model accepts it).
         ...(opts.think === false ? { think: false } : {}),
       }),
       signal: controller.signal,
     });
+    if (opts.stream && res.ok) streamed = await readStream(res);
   } catch (err) {
+    if (err instanceof OllamaError) throw err;
+    if (controller.signal.aborted) {
+      throw new OllamaError(`Ollama (model "${config.model}") did not finish within ${Math.round(timeoutMs / 60_000)} minutes. Ask for less at once, or use a faster model.`, err);
+    }
     throw new OllamaError(
       `Could not reach Ollama at ${config.host} (model "${config.model}"). Is Ollama running and is the host/model configured correctly in Settings?`,
       err
@@ -63,11 +78,36 @@ export async function ollamaGenerate(
     throw new OllamaError(`Ollama returned ${res.status} ${res.statusText}: ${body.slice(0, 500)}`);
   }
 
-  const data = (await res.json()) as { response?: string };
+  const data = streamed !== null ? { response: streamed } : ((await res.json()) as { response?: string });
   if (!data.response || !data.response.trim()) {
     throw new OllamaError("Ollama returned an empty response.");
   }
   return data.response;
+}
+
+/** Joins a streamed reply: one JSON object a line, each with the next piece of text. */
+async function readStream(res: Response): Promise<string> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", text = "", done = false;
+  const line = (l: string) => {
+    if (!l.trim()) return;
+    const o = JSON.parse(l) as { response?: string; done?: boolean; error?: string };
+    if (o.error) throw new OllamaError(`Ollama stopped: ${o.error}`);
+    text += o.response ?? "";
+    done ||= !!o.done;
+  };
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    buffer += decoder.decode(part.value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    lines.forEach(line);
+  }
+  line(buffer);
+  if (!done) throw new OllamaError("Ollama closed the connection before finishing its reply.");
+  return text;
 }
 
 export type OllamaModelInfo = {

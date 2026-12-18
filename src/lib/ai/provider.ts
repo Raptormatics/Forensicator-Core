@@ -47,8 +47,10 @@ export async function generateAiCompletion(
     timeoutMs?: number; contextTokens?: number; think?: boolean;
     /** Ask for a JSON object reply (Ollama format, OpenAI response_format; Anthropic: the prompt asks). */
     json?: boolean;
-    /** Longest reply, in tokens, where the API takes a limit (Anthropic needs one; default 1024). */
+    /** Longest reply, in tokens (Anthropic needs a limit; default 1024). */
     maxTokens?: number;
+    /** Ollama: read the reply as it is written, for answers that take over 5 minutes. */
+    stream?: boolean;
   } = {}
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
@@ -56,7 +58,7 @@ export async function generateAiCompletion(
   switch (config.provider) {
     case "ollama": {
       try {
-        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}) });
+        return await ollamaGenerate({ host: config.host, model: config.model }, prompt, { timeoutMs, contextTokens: opts.contextTokens, think: opts.think, ...(opts.json ? { format: "json" as const } : {}), maxTokens: opts.maxTokens, stream: opts.stream });
       } catch (err) {
         if (err instanceof OllamaError) throw new AiProviderError(err.message, err);
         throw err;

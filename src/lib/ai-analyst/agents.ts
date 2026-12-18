@@ -23,6 +23,8 @@ const RULES = [
   "- Use only the evidence given. Do not invent hosts, accounts, addresses, times, file names, hashes or counts.",
   "- Cite the evidence: after each claim put the ids of the rows it rests on in square brackets, e.g. [L3] or [P2, C5]. Use only ids that appear in the evidence.",
   "- \"recorded\" on a finding is when Forensicator imported it, NOT when the activity happened: never use it as an event time. Use times inside the evidence rows, \"first\"/\"last\" times, and timeline or log times.",
+  "- Check which program wrote a log line (proc …) before believing its text: an application's own log can quote or print other log lines, test data or search results. An SSH logon is reported by sshd, not by a web application or a package manager.",
+  "- Name an attack only when the rows meet its definition: brute force is many failures against an account or from one source in a short time, and a failed logon at a local console (tty) is not remote. A few mistyped passwords by the usual user are normal.",
   "- Separate what the evidence shows from your interpretation. Say how confident you are and why.",
   "- If the evidence does not answer part of the question, say so plainly and say what data would.",
   "- Benign explanations count: say when activity is consistent with normal administration or software.",
@@ -55,7 +57,7 @@ export function planPrompt(o: { question: string; manifest: string; selected: So
     `QUESTION: ${o.question}`,
     "",
     `Reply with one JSON object only: {"approach": "<one sentence>", "steps": [{"source": "<one of: ${o.selected.join(", ")}>", "filters": {...}, "why": "<short reason>"}]}`,
-    `Use 1 to ${MAX_STEPS} steps. Prefer focused filters over reading everything; read every source listed above at least once. The same source may appear twice with different filters.`,
+    `Use 1 to ${MAX_STEPS} steps. Prefer focused filters over reading everything: for logs, give the words such events contain (text \"Failed password\" in one step, \"Accepted\" in another); read every source listed above at least once. The same source may appear twice with different filters.`,
   ].join("\n");
 }
 
@@ -173,7 +175,7 @@ export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: 
     "",
     "Rules:", ...RULES,
     "",
-    "Shape of the answer (Markdown):",
+    "Shape of the answer (Markdown), 400 words or fewer unless the question asks for a full list, timeline or report:",
     "- Start with a direct answer in two or three sentences.",
     "- Then the detail, under short \"## \" headings where it helps; bullets and tables of key facts are welcome.",
     "- End with \"## Gaps\" (what the evidence does not show) and \"## Next steps\" (concrete actions for the analyst, as bullets).",
@@ -189,20 +191,32 @@ export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: 
   ].filter((l) => l !== "").join("\n");
 }
 
-const REF = /\[([A-Z]\d{1,4}(?:\s*,\s*[A-Z]\d{1,4})*)\]/g;
+const ONE = "[A-Z]\\d{1,4}(?:\\s*[-–]\\s*[A-Z]?\\d{1,4})?";
+/** [L3], [P2, C5] and ranges: [F16-F32], [T25–38]. */
+const REF = new RegExp(`\\[(${ONE}(?:\\s*[,;]\\s*${ONE})*)\\]`, "g");
+
+function expand(list: string): string[] {
+  return list.split(/\s*[,;]\s*/).flatMap((x) => {
+    const r = /^([A-Z])(\d+)\s*[-–]\s*([A-Z])?(\d+)$/.exec(x);
+    if (!r || (r[3] && r[3] !== r[1])) return x.split(/\s*[-–]\s*/);
+    const a = Number(r[2]), b = Number(r[4]);
+    return b < a || b - a > 60 ? [`${r[1]}${a}`, `${r[1]}${b}`] : Array.from({ length: b - a + 1 }, (_, i) => `${r[1]}${a + i}`);
+  });
+}
 
 /** Drops citations to ids that weren't given; returns the ids used. */
 export function checkCitations(text: string, known: Set<string>): { text: string; used: string[]; dropped: number } {
   const used = new Set<string>();
   let dropped = 0;
   const out = text.replace(REF, (_m, list: string) => {
-    const ids = list.split(/\s*,\s*/).filter((id) => { if (known.has(id)) { used.add(id); return true; } dropped++; return false; });
+    const ids = [...new Set(expand(list))].filter((id) => { if (known.has(id)) { used.add(id); return true; } dropped++; return false; });
     return ids.length ? `[${ids.join(", ")}]` : "";
   }).replace(/ +([.,;:])/g, "$1");
   return { text: out.trim(), used: [...used], dropped };
 }
 
-/** Room for the prompt (about 3.5 characters a token) and a reply; Ollama only. */
+/** Room for the prompt and a reply; Ollama only. Logs full of numbers and paths measured 1.8
+ *  characters a token (prose is 3.5 to 4); too small a context makes Ollama drop text silently. */
 export function contextTokensFor(prompt: string, reply = 3000): number {
-  return Math.min(32768, Math.max(8192, Math.ceil((prompt.length / 3.5 + reply) / 1024) * 1024));
+  return Math.min(32768, Math.max(8192, Math.ceil((prompt.length / 1.8 + reply) / 1024) * 1024));
 }

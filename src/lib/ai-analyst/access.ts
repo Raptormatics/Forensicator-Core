@@ -7,7 +7,9 @@ import { evidenceActor, caseFor, isClosed } from "@/lib/evidence/access";
 
 export async function analystCase(req: NextRequest, caseId: string, opts: { ask?: boolean } = {}) {
   const who = await evidenceActor(req, { write: opts.ask });
-  if (who instanceof NextResponse) return who;
+  if (who instanceof NextResponse) {
+    return who.status === 403 ? NextResponse.json({ error: "Your role can read AI conversations but not ask questions or change them." }, { status: 403 }) : who;
+  }
   const kase = await caseFor(who.actor, caseId);
   if (kase instanceof NextResponse) return kase;
   if (opts.ask && isClosed(kase)) return NextResponse.json({ error: "This case is closed: its AI conversations can be read, but no new questions asked. Reopen the case to ask." }, { status: 403 });
@@ -34,4 +36,4 @@ export function readQuestion(body: unknown, known: readonly string[]): { questio
 }
 
 /** An answer still "running" this long after it started was lost (a restart): shown as failed. */
-export const STALE_MS = 45 * 60_000;
+export const STALE_MS = 120 * 60_000;

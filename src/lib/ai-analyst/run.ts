@@ -15,9 +15,12 @@ export const PROVIDER_NAME: Record<string, string> = { ollama: "Ollama", openai:
 /** A local Ollama or a self-hosted OpenAI-compatible service keeps case data in your network. */
 export const isExternal = (provider: string) => provider !== "ollama" && provider !== "openai_compatible";
 
-/** Evidence up to this size goes straight to synthesis; more is read by source analysts first. */
-const SINGLE_PASS_CHARS = 28_000;
-const TIMEOUT_MS = 300_000;
+/** Evidence up to this size goes straight to synthesis; more is read by source analysts first.
+ *  Near the most that fits a 32k context: a local model reads far faster than it writes, so one
+ *  long prompt beats several agents each writing notes. Also the most one analyst is given. */
+const SINGLE_PASS_CHARS = 45_000;
+/** For one model call. */
+const TIMEOUT_MS = 15 * 60_000;
 export const INTERRUPTED = "The answer was interrupted (the server restarted or the AI service stopped responding). Ask again.";
 
 export type TraceStep = {
@@ -66,7 +69,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     if (!available.length) throw new Error("None of the selected sources has data in this case.");
 
     const call = (prompt: string, opts: { json?: boolean; maxTokens: number }) =>
-      generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens });
+      generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true });
 
     // 1. Plan.
     let t0 = Date.now();
@@ -97,7 +100,7 @@ export async function runAnswer(answerId: string): Promise<void> {
         trace[n] = { ...trace[n], label: r.label, status: "done", rows: r.rows, total: r.total, seconds: secs(t0), note: r.note };
         coverage.push(`- ${r.label}, ${describeFilters(step.filters)}: ${r.rows} rows read${r.total !== null ? ` of ${r.total} matching` : ""}${r.note ? ` (${r.note})` : ""}`);
         const fresh = r.lines.filter((l) => { const id = l.slice(0, l.indexOf("]")); if (given.has(id)) return false; given.add(id); return true; });
-        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fresh.map(prep), total: r.total });
+        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh].map(prep)), total: r.total });
       } catch (e) {
         trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
         coverage.push(`- ${step.source}, ${describeFilters(step.filters)}: the search FAILED, nothing was read`);
@@ -107,7 +110,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     if (!results.length) throw new Error("The planned searches found no matching rows. Try broader wording or more sources.");
 
     // 3. Source analysts, when the rows don't fit one prompt.
-    const evidenceText = results.map((r) => `### ${r.label}${r.total && r.total > r.lines.length ? ` (${r.lines.length} of ${r.total} matching rows)` : ""}\n${r.lines.join("\n")}`).join("\n\n");
+    const evidenceText = results.map((r) => `### ${r.label}${r.total && r.total > rowCount(r.lines) ? ` (${rowCount(r.lines)} of ${r.total} matching rows)` : ""}\n${r.lines.join("\n")}`).join("\n\n");
     let evidence = evidenceText;
     let fromNotes = false;
     if (evidenceText.length > SINGLE_PASS_CHARS) {
@@ -166,6 +169,15 @@ export async function runAnswer(answerId: string): Promise<void> {
     await save({ status: "failed", error: message.slice(0, 2000), completedAt: new Date() }).catch(() => {});
     console.error(`[ai-analyst] answer ${answerId} failed:`, message);
   }
+}
+
+/** Rows of evidence ("[L3] …"), leaving out overview lines. */
+const rowCount = (lines: string[]) => lines.filter((l) => l.startsWith("[")).length;
+
+/** The lines that fit one prompt. */
+function fitting(lines: string[]): string[] {
+  let used = 0;
+  return lines.filter((l) => (used += l.length + 1) <= SINGLE_PASS_CHARS);
 }
 
 function secs(since: number): number {

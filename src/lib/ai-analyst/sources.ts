@@ -7,6 +7,7 @@
  * recorded in a RefBook, so the answer's citations can be checked and turned into links; ids the
  * model makes up are dropped.
  */
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { loadCaseData, SOURCE_LABEL, type CaseData } from "@/lib/report-studio/case-data";
 import { severityRank } from "@/lib/severity";
@@ -49,6 +50,8 @@ export type Citation = { kind: string; id: string; label: string; detail: string
 
 /** Citation ids for one answer: one prefix per kind of record, the same record keeps its id. */
 export class RefBook {
+  /** The logon table was given to the model (once an answer). */
+  logonsGiven = false;
   readonly refs = new Map<string, Citation>();
   private byRecord = new Map<string, string>();
   private counters = new Map<string, number>();
@@ -157,7 +160,7 @@ export function manifestText(m: Manifest, selected: SourceId[]): string {
   return lines.join("\n");
 }
 
-export type StepResult = { label: string; lines: string[]; rows: number; total: number | null; note?: string };
+export type StepResult = { label: string; lines: string[]; rows: number; total: number | null; note?: string; /** Counts over every matching row, when only some are shown. */ overview?: string[] };
 
 /** Runs one planned step: bounded rows from one source, each line starting with its citation id. */
 export async function retrieve(ctx: CaseContext, source: SourceId, f: Filters, book: RefBook): Promise<StepResult> {
@@ -271,36 +274,120 @@ async function findingDigests(ids: string[], perFinding: number): Promise<Map<st
   return out;
 }
 
+/** Words that mark a log line worth seeing even when rare: failures, logons, changes to accounts. */
+const ALARM = "fail|denied|invalid|refused|unauthori[sz]ed|accepted |logon|logged on|new user|useradd|usermod|passwd|blocked|malware|threat|encodedcommand|downloadstring|service was installed|log was cleared";
+
 async function logs(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
   const list = byHost(up.log, f.host);
   if (!list.length) return { label: "Log events", lines: [], rows: 0, total: 0, note: f.host ? `No log uploads for host "${f.host}".` : "No log uploads." };
   const name = new Map(list.map((u) => [u.id, u]));
-  const ts = range(f);
-  const where = {
-    uploadId: { in: list.map((u) => u.id) },
-    ...(ts ? { timestamp: ts } : {}),
-    ...(f.user ? { username: ci(f.user) } : {}),
-    AND: [
-      ...(f.process ? [{ OR: [{ process: ci(f.process) }, { commandLine: ci(f.process) }] }] : []),
-      ...(f.kind ? [{ OR: [{ sourceApp: ci(f.kind) }, { eventType: ci(f.kind) }] }] : []),
-      ...(f.ip ? [{ OR: [{ srcIp: f.ip }, { dstIp: f.ip }] }] : []),
-      ...(f.text ? [{ OR: [{ message: ci(f.text) }, { commandLine: ci(f.text) }, { url: ci(f.text) }, { filePath: ci(f.text) }, { eventType: ci(f.text) }] }] : []),
-    ],
-  };
-  const [rows, total] = await Promise.all([
-    prisma.logEvent.findMany({ where, orderBy: [{ timestamp: "asc" }, { lineNumber: "asc" }], take: limit }),
-    prisma.logEvent.count({ where }),
-  ]);
+  const like = (v: string) => `%${v.replace(/[\\%_]/g, "\\$&")}%`;
+  const from = date(f.from), to = date(f.to);
+  const cond: Prisma.Sql[] = [Prisma.sql`upload_id = ANY(${list.map((u) => u.id)}::uuid[])`];
+  if (from) cond.push(Prisma.sql`"timestamp" >= ${from}`);
+  if (to) cond.push(Prisma.sql`"timestamp" <= ${to}`);
+  if (f.user) cond.push(Prisma.sql`username ILIKE ${like(f.user)}`);
+  if (f.process) cond.push(Prisma.sql`(process ILIKE ${like(f.process)} OR command_line ILIKE ${like(f.process)})`);
+  if (f.kind) cond.push(Prisma.sql`(source_app ILIKE ${like(f.kind)} OR event_type ILIKE ${like(f.kind)})`);
+  if (f.ip) cond.push(Prisma.sql`(src_ip = ${f.ip} OR dst_ip = ${f.ip})`);
+  if (f.text) { const t = like(f.text); cond.push(Prisma.sql`(message ILIKE ${t} OR command_line ILIKE ${t} OR url ILIKE ${t} OR file_path ILIKE ${t} OR event_type ILIKE ${t} OR raw ILIKE ${t})`); }
+  const where = Prisma.join(cond, " AND ");
+  const [{ n }] = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM log_events WHERE ${where}`;
+
+  // Few enough: every row. Otherwise one row per pattern (the text with its numbers and ids taken
+  // out), with how often and when it occurred: the first rows of 200,000 say nothing about the rest.
+  const similar = new Map<string, { n: number; first: Date | null; last: Date | null }>();
+  let overview: string[] | undefined;
+  let ids: string[];
+  if (n <= limit) {
+    ids = (await prisma.$queryRaw<{ id: string }[]>`SELECT id::text AS id FROM log_events WHERE ${where}`).map((r) => r.id);
+  } else {
+    const patterns = await prisma.$queryRaw<{ id: string; n: number; first: Date | null; last: Date | null; alarm: boolean; patterns: number }[]>`
+      WITH m AS (
+        SELECT id, "timestamp", concat_ws(' ', source_app, event_type, left(coalesce(message, command_line, url, raw), 240)) AS line FROM log_events WHERE ${where}
+      ), p AS (
+        SELECT (array_agg(id ORDER BY "timestamp"))[1]::text AS id, count(*)::int AS n, min("timestamp") AS first, max("timestamp") AS last, bool_or(line ~* ${ALARM}) AS alarm
+        FROM m GROUP BY left(regexp_replace(line, '[0-9a-f]{8,}|[0-9]+', '#', 'gi'), 140)
+      ), r AS (
+        SELECT *, row_number() OVER (PARTITION BY alarm ORDER BY n DESC, first) AS common, row_number() OVER (PARTITION BY alarm ORDER BY n, first) AS rare, count(*) OVER ()::int AS patterns FROM p
+      )
+      SELECT id, n, first, last, alarm, patterns FROM r
+      WHERE (alarm AND (common <= ${Math.ceil(limit * 0.35)} OR rare <= ${Math.floor(limit * 0.2)})) OR (NOT alarm AND (common <= ${Math.ceil(limit * 0.25)} OR rare <= ${Math.floor(limit * 0.2)}))`;
+    for (const p of patterns) similar.set(p.id, p);
+    ids = patterns.map((p) => p.id);
+    const peers = await prisma.$queryRaw<{ src_ip: string; username: string | null; n: number; first: Date | null; last: Date | null }[]>`
+      SELECT src_ip, username, count(*)::int AS n, min("timestamp") AS first, max("timestamp") AS last
+      FROM log_events WHERE ${where} AND src_ip IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 12`;
+    overview = [
+      `COUNTED OVER ALL ${n} MATCHING EVENTS (${patterns[0]?.patterns ?? 0} distinct patterns; the rows below are the first event of ${ids.length} of them, "xN" = events like it):`,
+      ...peers.map((p) => `- ${p.n} matching events, whatever their outcome, name ${p.src_ip}${p.username ? ` and account ${p.username}` : ""}, ${day(p.first)} to ${day(p.last)}`),
+    ];
+  }
+  const rows = await prisma.logEvent.findMany({ where: { id: { in: ids } }, orderBy: [{ timestamp: "asc" }, { lineNumber: "asc" }] });
   const lines = rows.map((e) => {
-    const u = name.get(e.uploadId);
+    const u = name.get(e.uploadId), s = similar.get(e.id);
     const id = book.add("L", { kind: "log_event", id: e.id, label: `${e.sourceApp}${e.eventType ? ` ${e.eventType}` : ""} line ${e.lineNumber}`, detail: `${day(e.timestamp)} UTC · ${u?.filename ?? ""}`, href: `/log-analysis/${e.uploadId}` });
     const parts = [day(e.timestamp), e.sourceApp, e.eventType, u?.hostname && `host ${u.hostname}`, e.username && `user ${e.domain ? `${e.domain}\\` : ""}${e.username}`,
       e.srcIp && `src ${e.srcIp}${e.srcPort ? `:${e.srcPort}` : ""}`, e.dstIp && `dst ${e.dstIp}${e.dstPort ? `:${e.dstPort}` : ""}`, e.process && `proc ${e.process}`,
       e.commandLine && `cmd ${clip(e.commandLine, 300)}`, e.filePath && `file ${clip(e.filePath, 160)}`, e.url && `url ${clip(e.url, 160)}`, e.hashSha256 && `sha256 ${e.hashSha256}`,
-      e.message && clip(e.message, 260)].filter(Boolean);
+      e.message ? clip(e.message, 260) : !e.commandLine && clip(e.raw, 260),
+      s && s.n > 1 && `x${s.n}, last ${day(s.last)}`].filter(Boolean);
     return `[${id}] ${parts.join(" | ")}`;
   });
-  return { label: "Log events", lines, rows: lines.length, total };
+  if (!book.logonsGiven) {
+    book.logonsGiven = true;
+    overview = [...(await logons(list, from, to, book)), ...(overview ?? [])];
+  }
+  const note = f.host && list.some((u) => !u.hostname) ? `some of these logs have no host recorded and may not be from ${f.host}: do not attribute them to it` : undefined;
+  return { label: "Log events", lines, rows: lines.length, total: n, overview, note };
+}
+
+/**
+ * Remote and interactive logons over the whole of the uploads, whatever the step searched for:
+ * counted here because a small model searches for successes and forgets failures, or takes a
+ * quoted log line for a real one. Only sshd's own lines and Windows 4624/4625 events count (not
+ * service logons); an event also kept in syslog or the journal counts once.
+ */
+async function logons(list: Uploads["log"], from: Date | undefined, to: Date | undefined, book: RefBook): Promise<string[]> {
+  const scope = Prisma.sql`upload_id = ANY(${list.map((u) => u.id)}::uuid[]) ${from ? Prisma.sql`AND "timestamp" >= ${from}` : Prisma.empty} ${to ? Prisma.sql`AND "timestamp" <= ${to}` : Prisma.empty}`;
+  type Row = { id: string; upload_id: string; line: number; ok: boolean; how: string; account: string | null; src: string | null; n: number; first: Date; last: Date; next_at: Date | null; next_account: string | null; after: Date | null; total: number; groups: number; sources: number };
+  const rows = await prisma.$queryRaw<Row[]>`
+    WITH e AS MATERIALIZED (
+      SELECT DISTINCT ON (second, ok, account, src, port) * FROM (
+        SELECT id, upload_id, line_number, "timestamp" AS ts, date_trunc('second', "timestamp") AS second, message ~ 'Accepted ' AS ok, 'SSH' AS how,
+               substring(message from ' for (?:invalid user )?([^ ]+) from ') AS account, substring(message from ' from ([0-9a-fA-F.:]+) port') AS src, substring(message from ' port ([0-9]+)') AS port
+        FROM log_events WHERE ${scope} AND process ILIKE 'sshd%' AND message ~ '(Failed|Accepted) (password|publickey|keyboard-interactive|gssapi)[^ ]* for '
+        UNION ALL
+        SELECT id, upload_id, line_number, "timestamp", date_trunc('second', "timestamp"), raw LIKE '%>4624</EventID>%',
+               'Windows logon type ' || coalesce(substring(raw from 'Name=.LogonType.>([0-9]+)<'), '?'),
+               substring(raw from 'Name=.TargetUserName.>([^<]*)<'), nullif(substring(raw from 'Name=.IpAddress.>([^<]*)<'), '-'), substring(raw from 'Name=.TargetLogonId.>([^<]*)<')
+        FROM log_events WHERE ${scope} AND (raw LIKE '%>4624</EventID>%' OR raw LIKE '%>4625</EventID>%') AND raw !~ 'Name=.LogonType.>[05]<|Name=.TargetUserName.>(DWM|UMFD)-[0-9]+<'
+      ) x WHERE ts IS NOT NULL ORDER BY second, ok, account, src, port, ts
+    ), g AS (
+      SELECT (array_agg(id ORDER BY ts))[1] AS id, ok, how, account, src, count(*)::int AS n, min(ts) AS first, max(ts) AS last FROM e GROUP BY ok, how, account, src
+    ), top AS (
+      SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY ok ORDER BY n DESC, first) AS rn, (sum(n) OVER (PARTITION BY ok))::int AS total, (count(*) OVER (PARTITION BY ok))::int AS groups FROM g) y WHERE rn <= 12
+    )
+    SELECT t.id::text, l.upload_id::text, l.line_number AS line, t.ok, t.how, t.account, t.src, t.n, t.first, t.last, t.total, t.groups, (SELECT count(DISTINCT src)::int FROM g WHERE g.ok = t.ok) AS sources, s.ts AS next_at, s.account AS next_account, s.failed_at AS after
+    FROM top t JOIN log_events l ON l.id = t.id
+    LEFT JOIN LATERAL (
+      SELECT b.ts, b.account, a.ts AS failed_at FROM e a JOIN e b ON b.ok AND b.src = a.src AND b.ts > a.ts AND b.ts <= a.ts + interval '1 hour'
+      WHERE NOT t.ok AND NOT a.ok AND a.src = t.src AND a.account IS NOT DISTINCT FROM t.account ORDER BY b.ts - a.ts LIMIT 1
+    ) s ON true
+    ORDER BY t.ok, t.n DESC`;
+  if (!rows.length) return [];
+  const name = new Map(list.map((u) => [u.id, u]));
+  const hosts = new Set(list.map((u) => u.hostname ?? "")); // a group may span uploads
+  const sum = (ok: boolean) => { const r = rows.find((x) => x.ok === ok); return r ? `${r.total} ${ok ? "successful" : "failed"} from ${r.sources} address${r.sources === 1 ? "" : "es"}${r.groups > 12 ? ` (the largest 12 of ${r.groups} groups are listed)` : ""}` : `no ${ok ? "successful" : "failed"} logons`; };
+  const line = (r: Row) => {
+    const u = name.get(r.upload_id);
+    const id = book.add("L", { kind: "log_event", id: r.id, label: `${r.ok ? "Successful" : "Failed"} logon, line ${r.line}`, detail: `${day(r.first)} UTC · ${u?.filename ?? ""}`, href: `/log-analysis/${r.upload_id}` });
+    return `[${id}] ${r.n} ${r.ok ? "SUCCESSFUL" : "FAILED"} ${r.how} logon${r.n === 1 ? "" : "s"} as ${r.account || "?"} from ${r.src ?? "no network address"}${hosts.size === 1 && u?.hostname ? ` on ${u.hostname}` : ""}, ${r.n === 1 ? `at ${day(r.first)}` : `${day(r.first)} to ${day(r.last)}`}${r.ok ? "" : r.next_at ? `; FOLLOWED BY A SUCCESS from the same address as ${r.next_account ?? "?"} at ${day(r.next_at)} (failure at ${day(r.after)})` : "; no success from that address within an hour"}`;
+  };
+  return [
+    "LOGONS IN ALL OF THESE LOGS, counted by Forensicator from the programs that record them (trust these over counts of your own):",
+    `- In total: ${sum(false)}; ${sum(true)}.`, ...rows.map(line), "",
+  ];
 }
 
 async function ram(up: Uploads, f: Filters, limit: number, book: RefBook): Promise<StepResult> {
@@ -391,6 +478,7 @@ async function host(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
   const file = { file: { uploadId: { in: list.map((u) => u.id) } } };
   const withUpload = { file: { select: { uploadId: true } } };
   const t = f.text ?? f.process;
+  const overview: string[] = [];
   const lines: string[] = [];
   let total = 0;
   const add = (prefix: string, kind: string, id: string, uploadId: string, label: string, line: string) => {
@@ -399,8 +487,20 @@ async function host(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
   };
   if (kinds.includes("autoruns")) {
     const where = { ...file, ...(t ? { OR: [{ valueData: ci(t) }, { keyPath: ci(t) }, { valueName: ci(t) }] } : {}) };
-    const [rows, n] = await Promise.all([prisma.autorunEntry.findMany({ where, include: withUpload, take: per }), prisma.autorunEntry.count({ where })]);
+    // Thousands of services would hide a few Run keys: everything else first, then services that
+    // don't run from System32. The same entry from several copies of a hive (VSS) is listed once.
+    const args = { include: withUpload, distinct: ["category", "valueName", "valueData"] as ("category" | "valueName" | "valueData")[] };
+    const system = [{ valueData: ci("system32") }, { valueData: ci("SysWOW64") }];
+    const [keys, odd, cats] = await Promise.all([
+      prisma.autorunEntry.findMany({ where: { AND: [where, { category: { not: "service" } }] }, ...args, take: per }),
+      prisma.autorunEntry.findMany({ where: { AND: [where, { category: "service" }], NOT: { OR: system } }, ...args, take: per }),
+      prisma.autorunEntry.groupBy({ by: ["category"], where, _count: true }),
+    ]);
+    const n = cats.reduce((a, c) => a + c._count, 0);
+    const picked = [...keys, ...odd.slice(0, Math.max(Math.floor(per / 3), per - keys.length))];
+    const rows = picked.length ? picked : await prisma.autorunEntry.findMany({ where, ...args, take: per });
     total += n;
+    if (n > rows.length) overview.push(`AUTORUNS, ALL ${n} ENTRIES: ${cats.map((c) => `${c._count} ${c.category}`).join(", ")} (duplicates from several copies of a registry hive included). Listed: distinct entries, services in System32 left out.`);
     for (const r of rows) add("H", "host_autorun", r.id, r.file.uploadId, r.valueName ?? r.keyPath, `autorun ${r.category} | ${clip(r.keyPath, 160)}${r.valueName ? ` \\ ${r.valueName}` : ""} = ${clip(r.valueData, 260)}`);
   }
   if (kinds.includes("prefetch")) {
@@ -433,5 +533,5 @@ async function host(up: Uploads, f: Filters, limit: number, book: RefBook): Prom
     total += n;
     for (const r of rows) add("H", "host_bam", r.id, r.file.uploadId, r.path.split(/[\\/]/).pop() ?? r.path, `BAM ${clip(r.path, 200)} | sid ${r.sid}${r.lastExecuted ? ` | last run ${day(r.lastExecuted)}` : ""}`);
   }
-  return { label: `Host artifacts (${kinds.join(", ")})`, lines, rows: lines.length, total };
+  return { label: `Host artifacts (${kinds.join(", ")})`, lines, rows: lines.length, total, overview: overview.length ? overview : undefined };
 }
