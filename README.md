@@ -222,6 +222,15 @@ Each of the following is its own upload type with independent background process
 </details>
 
 
+<details>
+
+<summary>AI Analysis</summary>
+
+<img width="1527" height="1029" alt="image" src="https://github.com/user-attachments/assets/e11a7785-05c1-41d7-b2cf-f962ddff67bb" />
+
+</details>
+
+
 
 ## 🔄 Updates
 
