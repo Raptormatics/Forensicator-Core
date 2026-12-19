@@ -8,6 +8,7 @@ import { SOURCE_IDS, SOURCE_INFO } from "@/lib/ai-analyst/sources";
 import { PROVIDER_NAME } from "@/lib/ai-analyst/run";
 import { isExternalAi } from "@/lib/ai/provider";
 import { aiPolicy } from "@/lib/ai/policy";
+import { CROSS_CASE_TEMPLATES, MAX_COMPARED } from "@/lib/ai-analyst/cross-case";
 
 export const dynamic = "force-dynamic";
 
@@ -22,5 +23,7 @@ export async function GET(req: NextRequest) {
     policy: { allowed: policy.allowed, reason: policy.reason ?? null, sources: policy.sources, masks: policy.masks },
     sources: SOURCE_IDS.map((id) => ({ id, ...SOURCE_INFO[id] })),
     templates: PROMPT_TEMPLATES,
+    /** Questions across cases (Enterprise): how many other cases one may read, and prompts for it. */
+    crossCase: { max: MAX_COMPARED, templates: CROSS_CASE_TEMPLATES },
   });
 }

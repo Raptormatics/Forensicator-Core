@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { evidenceActor, caseFor, isClosed } from "@/lib/evidence/access";
+import { canAccessOrg } from "@/lib/auth/org-access";
 
 /** ask: put a question or change a conversation; stop: cancel an answer, also on a case closed since. */
 type Opts = { ask?: boolean; stop?: boolean };
@@ -24,8 +25,15 @@ export async function analystConversation(req: NextRequest, id: string, opts: Op
   if (!conv) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
   const l = await analystCase(req, conv.caseId, opts);
   if (l instanceof NextResponse) return l.status === 404 ? NextResponse.json({ error: "Conversation not found" }, { status: 404 }) : l;
-  return { ...l, conv };
+  // An answer across cases says what is in each: whoever reads it must have access to all of them.
+  const compared = conv.comparedCaseIds.length
+    ? await prisma.case.findMany({ where: { id: { in: conv.comparedCaseIds } }, select: { id: true, caseSeq: true, title: true, status: true, organizationId: true }, orderBy: { caseSeq: "asc" } })
+    : [];
+  if (compared.some((c) => !canAccessOrg(l.who.actor, c.organizationId))) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+  return { ...l, conv, compared };
 }
+
+export const caseRef = (c: { caseSeq: number }) => `CASE-${String(c.caseSeq).padStart(4, "0")}`;
 
 /** Questions are 4,000 characters at most; sources must be known ones. */
 export function readQuestion(body: unknown, known: readonly string[]): { question: string; sources: string[] } | NextResponse {

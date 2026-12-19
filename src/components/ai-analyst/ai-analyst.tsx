@@ -13,29 +13,35 @@ import {
   BookmarkPlus, FileText, NotebookPen, Pencil, RotateCcw, Send, Sparkles, Square, Trash2, User,
 } from "lucide-react";
 import { AddToReport } from "./add-to-report";
+import { useComparedCases, useSharedPrompts, type ComparedCase } from "@/components/enterprise-slots/ai-analyst";
 import { AnswerMarkdown, kindLabel, nextSteps, type Citation } from "./answer-markdown";
 
 type Info = {
   ai: { enabled: boolean; provider: string; model: string; external: boolean; host: string | null };
   policy: { allowed: boolean; reason: string | null; sources: string[] | null; masks: string[] };
   sources: { id: string; label: string; description: string }[];
-  templates: { id: string; group: string; title: string; prompt: string; sources: string[] }[];
+  templates: Template[];
+  crossCase: { max: number; templates: Template[] };
 };
+type Template = { id: string; group: string; title: string; prompt: string; sources: string[] };
 type CaseRow = { id: string; caseSeq: number; title: string; status: string };
 type SourceManifest = { id: string; label: string; available: boolean; count: number; summary: string };
 type CaseInfo = {
   case: { id: string; ref: string; title: string; closed: boolean };
   manifest: { hosts: string[]; sources: SourceManifest[] };
-  conversations: { id: string; title: string; createdBy: string; updatedAt: string; questions: number }[];
+  conversations: { id: string; caseId: string; cases: number; title: string; createdBy: string; updatedAt: string; questions: number }[];
 };
 type TraceStep = { step: number; source: string; label: string; detail: string; status: "running" | "done" | "failed"; rows?: number; total?: number | null; seconds?: number; note?: string };
 type Message = {
   id: string; role: "user" | "assistant"; content: string; sources: string[]; status: string; trace: TraceStep[] | null;
   citations: Record<string, Citation> | null; error: string | null; model: string | null; startedAt: string | null; completedAt: string | null; createdAt: string;
 };
-type Thread = { conversation: { id: string; title: string; caseId: string }; messages: Message[]; running: boolean };
+type Thread = { conversation: { id: string; title: string; caseId: string; compared: ComparedCase[] }; messages: Message[]; running: boolean };
 
 type SavedPrompt = { id: string; title: string; prompt: string; sources: string[] };
+
+const NO_CASES: ComparedCase[] = [];
+const NO_ROWS: CaseRow[] = [];
 
 const STATUS_LABEL: Record<string, string> = {
   queued: "Waiting for the AI service", planning: "Planning what to read", retrieving: "Reading case data",
@@ -90,11 +96,26 @@ export function AiAnalyst() {
   }, [caseId]);
   useEffect(() => { setCaseInfo(null); loadCase(); }, [loadCase]);
 
+  const opened = convId && thread?.conversation.id === convId ? thread.conversation.compared : convId ? NO_CASES : null;
+  const others = useComparedCases({ caseId: caseInfo?.case.id ?? "", cases: cases ?? NO_ROWS, max: info?.crossCase.max ?? 0, fixed: opened, disabled: busy || !!caseInfo?.case.closed });
+  /** What the case holds, and the other cases read with it. */
+  const sources = useMemo(() => caseInfo?.manifest.sources.map((s) => others.holds.reduce((a, o) => {
+    const x = o.sources.find((y) => y.id === s.id);
+    return x?.available ? { ...a, available: true, count: a.count + x.count, summary: `${a.summary}\n${o.ref}: ${x.summary}` } : a;
+  }, s)) ?? [], [caseInfo, others.holds]);
+
   // All the data the case has, until the analyst narrows it: what isn't selected can't be found.
   useEffect(() => {
     if (!caseInfo || !info) return;
     setSelected(new Set(caseInfo.manifest.sources.filter((s) => s.available && allowedSource(s.id)).map((s) => s.id)));
   }, [caseInfo?.case.id, !!info]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Data only the other cases have is read too.
+  useEffect(() => {
+    if (!caseInfo || !others.holds.length) return;
+    const more = sources.filter((s) => s.available && allowedSource(s.id) && !caseInfo.manifest.sources.find((x) => x.id === s.id)?.available).map((s) => s.id);
+    if (more.length) setSelected((p) => new Set([...p, ...more]));
+  }, [others.holds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadThread = useCallback(async () => {
     if (!convId) { setThread(null); return; }
@@ -122,7 +143,7 @@ export function AiAnalyst() {
     if (writing && el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTop = el.scrollHeight;
   }, [writing]);
 
-  const available = useMemo(() => new Set(caseInfo?.manifest.sources.filter((s) => s.available).map((s) => s.id) ?? []), [caseInfo]);
+  const available = useMemo(() => new Set(sources.filter((s) => s.available).map((s) => s.id)), [sources]);
   const allowedSource = (id: string) => !info?.policy.sources || info.policy.sources.includes(id);
   const canAsk = !!info?.ai.enabled && !!info?.policy.allowed && !!caseInfo && !caseInfo.case.closed && !thread?.running && !busy;
 
@@ -140,6 +161,8 @@ export function AiAnalyst() {
       if (a >= 0 && b > a) el.setSelectionRange(a, b + 1);
     });
   }
+
+  const shared = useSharedPrompts({ question, sources: [...selected], apply: (p) => { applyTemplate(p); setNaming(null); } });
 
   async function savePrompt() {
     if (!naming?.title.trim() || !question.trim()) return;
@@ -167,7 +190,8 @@ export function AiAnalyst() {
     if (!q || !caseInfo || !canAsk) return;
     setBusy(true); setError(null);
     try {
-      const body = JSON.stringify({ question: q, sources: [...selected] });
+      const asked = { question: q, sources: [...selected].filter((s) => available.has(s)) };
+      const body = JSON.stringify(convId || !others.ids.length ? asked : { ...asked, compare: others.ids });
       const headers = { "content-type": "application/json" };
       if (convId) {
         await json(await fetch(`/api/ai-analyst/conversations/${convId}/messages`, { method: "POST", headers, body }));
@@ -205,9 +229,9 @@ export function AiAnalyst() {
 
   const grouped = useMemo(() => {
     const g = new Map<string, Info["templates"]>();
-    for (const t of info?.templates ?? []) g.set(t.group, [...(g.get(t.group) ?? []), t]);
+    for (const t of [...(others.ids.length ? info?.crossCase.templates ?? [] : []), ...(info?.templates ?? [])]) g.set(t.group, [...(g.get(t.group) ?? []), t]);
     return [...g.entries()];
-  }, [info]);
+  }, [info, others.ids.length]);
 
   return (
     <div className="flex h-screen min-h-[560px]">
@@ -229,9 +253,9 @@ export function AiAnalyst() {
           {caseInfo?.conversations.length === 0 && <p className="px-2 py-4 text-xs text-zinc-600">No conversations about this case yet.</p>}
           {caseInfo?.conversations.map((c) => (
             <div key={c.id} className={`group flex items-start gap-1 rounded px-2 py-1.5 ${c.id === convId ? "bg-zinc-800/70" : "hover:bg-zinc-900"}`}>
-              <button onClick={() => go(caseId, c.id)} className="flex-1 min-w-0 text-left">
+              <button onClick={() => go(c.caseId, c.id)} className="flex-1 min-w-0 text-left">
                 <p className="text-xs text-zinc-200 line-clamp-2">{c.title}</p>
-                <p className="text-[10px] text-zinc-600 mt-0.5 truncate">{c.questions} question{c.questions === 1 ? "" : "s"} · {new Date(c.updatedAt).toLocaleDateString()} · {c.createdBy}</p>
+                <p className="text-[10px] text-zinc-600 mt-0.5 truncate">{c.questions} question{c.questions === 1 ? "" : "s"}{c.cases > 1 ? ` · ${c.cases} cases` : ""} · {new Date(c.updatedAt).toLocaleDateString()} · {c.createdBy}</p>
               </button>
               {!caseInfo.case.closed && <button onClick={() => removeConversation(c.id)} title="Delete conversation" className="opacity-0 group-hover:opacity-100 text-zinc-600 hover:text-red-400 pt-0.5"><Trash2 className="h-3 w-3" /></button>}
             </div>
@@ -256,7 +280,7 @@ export function AiAnalyst() {
             {caseInfo && !thread && <CaseOverview info={caseInfo} />}
             {thread?.messages.map((m, i) => m.role === "user"
               ? <Question key={m.id} m={m} sources={info?.sources ?? []} />
-              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} onStopped={loadThread} question={thread.messages[i - 1]?.content ?? ""} onAskAgain={() => askAgain(m)} />)}
+              : <Answer key={m.id} m={m} closed={!!caseInfo?.case.closed} caseId={caseId} onStopped={loadThread} question={thread.messages[i - 1]?.content ?? ""} compared={thread.conversation.compared} onAskAgain={() => askAgain(m)} />)}
             <div ref={bottom} />
           </div>
         </div>
@@ -266,9 +290,10 @@ export function AiAnalyst() {
             <div className="max-w-4xl mx-auto px-6 py-3 space-y-2">
               {caseInfo.case.closed && <p className="text-xs text-amber-300">This case is closed: its conversations can be read, but no new questions asked.</p>}
               {info && !info.policy.allowed && <p className="text-xs text-amber-300">{info.policy.reason ?? "Your organization's AI policy does not allow you to ask questions."}</p>}
+              {others.picker}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] text-zinc-500 mr-1">Context:</span>
-                {caseInfo.manifest.sources.map((s) => {
+                {sources.map((s) => {
                   const on = selected.has(s.id), usable = s.available && allowedSource(s.id);
                   return (
                     <button key={s.id} disabled={!usable} onClick={() => setSelected((p) => { const n = new Set(p); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n; })}
@@ -298,6 +323,7 @@ export function AiAnalyst() {
                         ))}
                       </div>
                     </div>
+                    {shared.panel}
                     {grouped.map(([group, list]) => (
                       <div key={group} className="space-y-1">
                         <p className="text-[10px] uppercase tracking-wide text-zinc-500">{group}</p>
@@ -316,14 +342,15 @@ export function AiAnalyst() {
                 )}
                 <textarea ref={box} value={question} onChange={(e) => setQuestion(e.target.value)} rows={3} maxLength={4000}
                   onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } }}
-                  placeholder={thread ? "Ask a follow-up question…" : "Ask about this case, or start from a suggested prompt…"}
+                  placeholder={thread ? "Ask a follow-up question…" : others.ids.length ? "Ask about these cases, or start from a suggested prompt…" : "Ask about this case, or start from a suggested prompt…"}
                   className="w-full resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 pr-24 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-teal-600 focus:outline-none" />
                 <button onClick={send} disabled={!canAsk || !question.trim() || !selected.size}
                   className="absolute right-2 bottom-2.5 flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs text-white hover:bg-teal-500 disabled:opacity-40">
                   {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} Ask
                 </button>
               </div>
-              {naming && (
+              {shared.form}
+              {naming && !shared.editing && (
                 <form onSubmit={(e) => { e.preventDefault(); savePrompt(); }} className="flex items-center gap-2 text-[11px]">
                   <input autoFocus value={naming.title} onChange={(e) => setNaming({ ...naming, title: e.target.value })} maxLength={80} placeholder="Name this prompt" aria-label="Prompt name"
                     className="flex-1 max-w-sm rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-teal-600 focus:outline-none" />
@@ -336,7 +363,8 @@ export function AiAnalyst() {
                 <button onClick={() => setShowPrompts((v) => !v)} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200">
                   <Sparkles className="h-3 w-3" /> Prompts <ChevronDown className={`h-3 w-3 transition-transform ${showPrompts ? "rotate-180" : ""}`} />
                 </button>
-                {!naming && question.trim() && <button onClick={() => setNaming({ title: "" })} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"><BookmarkPlus className="h-3 w-3" /> Save prompt</button>}
+                {!naming && !shared.editing && question.trim() && <button onClick={() => setNaming({ title: "" })} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"><BookmarkPlus className="h-3 w-3" /> Save prompt</button>}
+                {!naming && question.trim() && shared.button}
                 <span className="ml-auto">{thread?.running ? "Answering… you can leave this page and come back." : "Ctrl+Enter to ask · the agents read only the selected sources"}</span>
               </div>
             </div>
@@ -383,7 +411,7 @@ function Question({ m, sources }: { m: Message; sources: Info["sources"] }) {
   );
 }
 
-function Answer({ m, closed, caseId, question, onStopped, onAskAgain }: { m: Message; closed: boolean; caseId: string; question: string; onStopped: () => Promise<void>; onAskAgain: () => void }) {
+function Answer({ m, closed, caseId, question, compared, onStopped, onAskAgain }: { m: Message; closed: boolean; caseId: string; question: string; compared: ComparedCase[]; onStopped: () => Promise<void>; onAskAgain: () => void }) {
   const running = !["complete", "failed", "cancelled"].includes(m.status);
   const [stopping, setStopping] = useState(false);
   const [toReport, setToReport] = useState(false);
@@ -461,6 +489,7 @@ function Answer({ m, closed, caseId, question, onStopped, onAskAgain }: { m: Mes
             </div>
             {saved && <p className="mt-1.5 text-[11px] text-teal-300">{saved} <Link href={`/cases/${caseId}`} className="underline">Open the case</Link></p>}
             {err && <p className="mt-1.5 text-[11px] text-red-300">{err}</p>}
+            {toReport && compared.length > 0 && <p className="mt-2 flex gap-1.5 text-[11px] text-amber-300/90"><AlertTriangle className="mt-px h-3 w-3 shrink-0" /> This answer holds information from {compared.map((c) => c.ref).join(", ")}. Check what this case&apos;s report may say about {compared.length === 1 ? "that case" : "those cases"}.</p>}
             {toReport && <AddToReport messageId={m.id} caseId={caseId} question={question} onClose={() => setToReport(false)} />}
             {taskPick && (
               <div className="mt-2 rounded border border-zinc-800 bg-zinc-950/60 p-3 space-y-1.5">
@@ -480,6 +509,7 @@ function Answer({ m, closed, caseId, question, onStopped, onAskAgain }: { m: Mes
                 {Object.entries(cites).map(([id, c]) => (
                   <li key={id} className="flex gap-2">
                     <span className="font-mono text-teal-400 w-10 shrink-0">{id}</span>
+                    {compared.length > 0 && <span className="text-zinc-500 w-20 shrink-0">{c.caseRef ?? ""}</span>}
                     <span className="text-zinc-500 w-28 shrink-0">{kindLabel(c.kind)}</span>
                     <span className="text-zinc-300 min-w-0 truncate">{c.href ? <Link href={c.href} target="_blank" className="hover:underline">{c.label}</Link> : c.label}{c.detail ? <span className="text-zinc-600"> · {c.detail}</span> : null}</span>
                   </li>

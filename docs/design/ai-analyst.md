@@ -53,7 +53,7 @@ gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
 - **Reports** (`to-report.ts`). An answer is added as a section in a new revision marked AI-assisted,
   on top of any autosaved edits; refused while someone else is editing (autosaved in the last two
   minutes). Records Report Studio has no kind for are cited as `record`.
-- **Saved prompts** are personal. Sharing them is an Enterprise candidate.
+- **Saved prompts** are personal; the organization's shared ones are Enterprise.
 - **All of a case's data is selected by default**: what isn't selected can't be found. Sources the
   planner did not ask for are then read more briefly.
 - **Audit.** Once case data has been sent to the model, the answer is logged however it ends: outcome,
@@ -83,14 +83,42 @@ planner can filter by a code and the search runs on the real value. Names come f
 records (hosts, accounts, owners of profile folders) and from the form of the text. Not recognised:
 names only in free text (organizations list their own words), encoded data.
 
-Other Enterprise candidates: shared prompt library, questions across cases, scheduled questions.
+**Shared prompts (Enterprise, built 2026-12-19).** `AiSharedPrompt`, one list per organization. Any
+analyst may share; the author and organization admins change and delete; only admins pin. Shown in the
+Prompts menu through the slot `components/enterprise-slots/ai-analyst.tsx`.
+
+**Questions across cases (Enterprise, built 2026-12-19).** The runner in Core reads any number of cases
+(`AiConversation.comparedCaseIds`); `cross-case.ts` decides who may add them, and Core's stub refuses.
+A conversation belongs to the case it was asked from: that one must be open, the others may be closed.
+Up to four others, all of the same organization, fixed for the conversation.
+
+- *Shared values come from SQL, not the model.* `sharedValues` compares hosts, findings, indicators,
+  accounts, programs and hashes over every record of the selected sources, leaving out private
+  addresses, built-in accounts and the correlation whitelist. The model gets 30 telling and 8 ordinary
+  ones at most, as `[V1]` rows; the planner sees 15 telling ones.
+- *The code grades each value, the model does not.* Telling: hardly any host outside these cases has it,
+  or threat intelligence knows it as bad. Ordinary: common services (`common-services.ts`), files in system
+  folders, common programs, the same rule firing. Shown ungraded values, gemma4 was "highly confident" of a
+  campaign because three cases had visited the same news site. A bare common site stays ordinary even
+  when a feed lists it: one rates https://github.com/ at 100.
+- *Names in the question are looked up exactly* in every case and source (`namesToLookUp`), and the result,
+  found or NOT FOUND per case, is given next to the question. Without it the model placed an account in
+  two cases whose searches had found nothing.
+- *Each case is read separately.* A planner step names a case or "all"; `planAcross` then completes the
+  plan for each case. Rows per step shrink with the number of cases.
+- *One prompt if it fits* (45,000 characters), so the model compares the rows themselves. If not, one
+  analyst per case writes notes and the lead analyst compares those.
+- *Every citation says which case it is from.* In a report, a record of another case is cited as
+  "CASE-0007 finding", never as one of the report's own.
+- *Access* to the conversation needs access to every case in it. It is deleted with any of them, as the
+  answers quote them all. The audit log gets one entry per case, with that case's records.
 
 The worker starts on first use because the overlay replaces `instrumentation.ts`. The overlay also
 replaces the sidebar, the case page and the case DELETE route: changes there are made in both.
 
 ## Not built
 
-Enterprise: shared prompts, questions across cases, scheduled questions. Core: bookmarking cited records.
+Enterprise: scheduled questions. Core: bookmarking cited records.
 
 ## Signing in with a ChatGPT or Gemini account
 

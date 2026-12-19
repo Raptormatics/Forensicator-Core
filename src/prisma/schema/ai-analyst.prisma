@@ -2,13 +2,15 @@
 // planner and source agents over the case's data. See docs/design/ai-analyst.md.
 //
 // caseId is a plain column (no relation), as CaseReport: Case lives in shared-models.prisma, which
-// the Enterprise overlay replaces. Conversations are deleted with their case (cases/[id] DELETE).
+// the Enterprise overlay replaces. Conversations are deleted with any case they read (cases/[id] DELETE).
 
 /// One thread of questions about a case.
 model AiConversation {
   id             String   @id @default(uuid()) @db.Uuid
   caseId         String   @map("case_id") @db.Uuid
   organizationId String?  @map("organization_id") @db.Uuid
+  /// Other cases it reads (Enterprise: questions across cases). The conversation belongs to caseId.
+  comparedCaseIds String[] @default([]) @map("compared_case_ids") @db.Uuid
   title          String
   createdById    String   @map("created_by_id") @db.Uuid
   createdByEmail String   @map("created_by_email")

@@ -7,10 +7,10 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-export type Citation = { kind: string; id: string; label: string; detail: string | null; href: string | null };
+export type Citation = { kind: string; id: string; label: string; detail: string | null; href: string | null; caseRef?: string };
 
 const KIND_LABEL: Record<string, string> = {
-  finding: "Finding", timeline: "Timeline event", ioc: "Indicator", note: "Case note", log_event: "Log event",
+  shared_value: "In several cases", finding: "Finding", timeline: "Timeline event", ioc: "Indicator", note: "Case note", log_event: "Log event",
   ram_process: "RAM process", ram_connection: "RAM connection", pcap_conversation: "PCAP conversation", pcap_dns: "DNS query",
   host_autorun: "Autorun", host_prefetch: "Prefetch", host_amcache: "Amcache", host_shimcache: "Shimcache", host_bam: "BAM",
 };
@@ -19,7 +19,7 @@ export const kindLabel = (k: string) => KIND_LABEL[k] ?? k.replace(/^host_/, "")
 function Cite({ id, c }: { id: string; c: Citation | undefined }) {
   const cls = "mx-0.5 inline-flex items-center rounded border px-1 py-px font-mono text-[10px] leading-none align-[1px]";
   if (!c) return <span className={`${cls} border-zinc-800 text-zinc-600`}>{id}</span>;
-  const title = `${kindLabel(c.kind)}: ${c.label}${c.detail ? `\n${c.detail}` : ""}`;
+  const title = `${c.caseRef ? `${c.caseRef} · ` : ""}${kindLabel(c.kind)}: ${c.label}${c.detail ? `\n${c.detail}` : ""}`;
   return c.href
     ? <Link href={c.href} target="_blank" title={title} className={`${cls} border-teal-800 bg-teal-950/40 text-teal-300 hover:border-teal-500`}>{id}</Link>
     : <span title={title} className={`${cls} border-zinc-700 bg-zinc-900 text-zinc-300`}>{id}</span>;

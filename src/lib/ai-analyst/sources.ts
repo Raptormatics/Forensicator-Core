@@ -47,17 +47,22 @@ export type Filters = {
 
 export const FILTER_KEYS = ["kind", "host", "text", "ip", "user", "process", "from", "to", "minSeverity", "limit"] as const;
 
-export type Citation = { kind: string; id: string; label: string; detail: string | null; href: string | null };
+export type Citation = { kind: string; id: string; label: string; detail: string | null; href: string | null; /** The case it is from, in an answer that reads several. */ caseRef?: string };
 
 /** Citation ids for one answer: one prefix per kind of record, the same record keeps its id. */
 export class RefBook {
-  /** The logon table was given to the model (once an answer). */
+  /** The logon table was given to the model (once a case). */
   logonsGiven = false;
+  private caseRef: string | undefined;
   readonly refs = new Map<string, Citation>();
   private byRecord = new Map<string, string>();
   private counters = new Map<string, number>();
-  add(prefix: string, c: Citation): string {
-    const key = `${c.kind}:${c.id}`;
+  /** What is added next is from this case. */
+  forCase(ref: string | undefined) { this.caseRef = ref; this.logonsGiven = false; }
+  add(prefix: string, record: Citation): string {
+    const c = this.caseRef ? { ...record, caseRef: this.caseRef } : record;
+    // An indicator's id is its value: the same one in two cases is two records.
+    const key = `${c.caseRef ?? ""}:${c.kind}:${c.id}`;
     const have = this.byRecord.get(key);
     if (have) return have;
     const n = (this.counters.get(prefix) ?? 0) + 1;

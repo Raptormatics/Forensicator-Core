@@ -202,8 +202,8 @@ export async function DELETE(req: NextRequest, props: Params) {
   await prisma.evidenceFolder.updateMany({ where: { caseId: kase.id }, data: { parentId: null } });
   await prisma.evidenceFolder.deleteMany({ where: { caseId: kase.id } });
 
-  // AI Analyst conversations (their messages cascade).
-  await prisma.aiConversation.deleteMany({ where: { caseId: kase.id } });
+  // AI Analyst conversations that read it, from another case too (their messages cascade).
+  await prisma.aiConversation.deleteMany({ where: { OR: [{ caseId: kase.id }, { comparedCaseIds: { has: kase.id } }] } });
 
   await prisma.case.delete({ where: { id: kase.id } });
   await prisma.auditLog.create({

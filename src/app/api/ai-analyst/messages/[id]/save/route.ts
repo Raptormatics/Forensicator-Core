@@ -5,7 +5,7 @@
  *      revision marked AI-assisted; working: with its Gaps and Next steps */
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { analystConversation } from "@/lib/ai-analyst/access";
+import { analystConversation, caseRef } from "@/lib/ai-analyst/access";
 import type { Citation } from "@/lib/ai-analyst/sources";
 import { answerSection } from "@/lib/ai-analyst/to-report";
 import { currentContent, loadReport } from "@/lib/report-studio/access";
@@ -27,6 +27,11 @@ export async function POST(req: NextRequest, props: Params) {
   const body = await req.json().catch(() => ({}));
   const question = await prisma.aiMessage.findFirst({ where: { conversationId: answer.conversationId, role: "user", createdAt: { lt: answer.createdAt } }, orderBy: { createdAt: "desc" } });
   const caseId = l.conv.caseId;
+  const home = caseRef(l.kase);
+  const compared = l.compared.map(caseRef);
+  // Only records of other cases say which case they are from.
+  const citations = Object.fromEntries(Object.entries((answer.citations ?? {}) as Record<string, Citation>)
+    .map(([ref, c]) => [ref, c.caseRef === home ? { ...c, caseRef: undefined } : c])) as Record<string, Citation>;
   const audit = (what: string, metadata: Record<string, unknown>) => prisma.auditLog.create({
     data: {
       actorId: l.who.actor.id, actorEmail: l.who.actor.email, actorIp: l.who.custody.ip, action: what, resourceType: "case", resourceId: caseId,
@@ -35,13 +40,14 @@ export async function POST(req: NextRequest, props: Params) {
   });
 
   if (body.as === "note") {
-    const cites = Object.entries((answer.citations ?? {}) as Record<string, Citation>);
+    const cites = Object.entries(citations);
     const content = [
       `AI Analyst answer (${answer.model ?? "AI"}, ${(answer.completedAt ?? answer.createdAt).toISOString().slice(0, 16).replace("T", " ")} UTC). AI output: verify before relying on it.`,
       question ? `Question: ${question.content}` : "",
+      ...(compared.length ? [`Also read: ${compared.join(", ")}. This note holds information from those cases.`] : []),
       "",
       answer.content,
-      ...(cites.length ? ["", "Cited records:", ...cites.map(([ref, c]) => `[${ref}] ${c.label}${c.detail ? ` (${c.detail})` : ""}`)] : []),
+      ...(cites.length ? ["", "Cited records:", ...cites.map(([ref, c]) => `[${ref}] ${c.caseRef ? `${c.caseRef}: ` : ""}${c.label}${c.detail ? ` (${c.detail})` : ""}`)] : []),
     ].filter((x, i) => x !== "" || i > 1).join("\n");
     const note = await prisma.caseNote.create({ data: { caseId, authorId: l.who.actor.id, content } });
     await audit("ai_analyst_save_note", { noteId: note.id });
@@ -70,7 +76,7 @@ export async function POST(req: NextRequest, props: Params) {
     const cur = await currentContent(r.report);
     const content = (cur.content ?? { type: "doc", content: [] }) as JNode;
     const title = (typeof body.title === "string" && body.title.trim() ? body.title : question?.content ?? "AI Analyst").replace(/\s+/g, " ").trim().slice(0, 160);
-    const section = answerSection(title, answer.content, (answer.citations ?? {}) as Record<string, Citation>, { working: body.working === true });
+    const section = answerSection(title, answer.content, citations, { working: body.working === true });
     const base = r.report.latestRevision;
     const saved = await prisma.$transaction(async (tx) => {
       const u = await tx.caseReport.updateMany({

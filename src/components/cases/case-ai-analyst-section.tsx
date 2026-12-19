@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Sparkles } from "lucide-react";
 
-type C = { id: string; title: string; questions: number; updatedAt: string };
+type C = { id: string; caseId: string; title: string; questions: number; updatedAt: string };
 
 export function CaseAiAnalystSection({ caseId }: { caseId: string }) {
   const [rows, setRows] = useState<C[] | null>(null);
@@ -23,7 +23,7 @@ export function CaseAiAnalystSection({ caseId }: { caseId: string }) {
       ) : (
         <ul className="text-xs space-y-1">
           {rows.slice(0, 5).map((c) => (
-            <li key={c.id} className="truncate"><Link href={`${base}&c=${c.id}`} className="text-zinc-300 hover:text-white">{c.title}</Link> <span className="text-zinc-500">· {c.questions} question{c.questions === 1 ? "" : "s"} · {new Date(c.updatedAt).toLocaleDateString()}</span></li>
+            <li key={c.id} className="truncate"><Link href={`/intelligence/ai-analyst?case=${c.caseId}&c=${c.id}`} className="text-zinc-300 hover:text-white">{c.title}</Link> <span className="text-zinc-500">· {c.questions} question{c.questions === 1 ? "" : "s"} · {new Date(c.updatedAt).toLocaleDateString()}</span></li>
           ))}
         </ul>
       )}

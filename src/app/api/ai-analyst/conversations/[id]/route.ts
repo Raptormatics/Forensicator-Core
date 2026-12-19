@@ -3,7 +3,7 @@
  *  DELETE /api/ai-analyst/conversations/[id] — deletes it (the audit log keeps what was asked). */
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { analystConversation, STALE_MS } from "@/lib/ai-analyst/access";
+import { analystConversation, caseRef, STALE_MS } from "@/lib/ai-analyst/access";
 import { INTERRUPTED, RUNNING } from "@/lib/ai-analyst/run";
 import { ensureAnalystWorker } from "@/lib/jobs/ai-analyst-worker";
 
@@ -24,7 +24,8 @@ export async function GET(req: NextRequest, props: Params) {
     messages = await prisma.aiMessage.findMany({ where: { conversationId: id }, orderBy: { createdAt: "asc" } });
   }
   return NextResponse.json({
-    conversation: { id: l.conv.id, title: l.conv.title, caseId: l.conv.caseId, createdBy: l.conv.createdByEmail, createdAt: l.conv.createdAt },
+    conversation: { id: l.conv.id, title: l.conv.title, caseId: l.conv.caseId, createdBy: l.conv.createdByEmail, createdAt: l.conv.createdAt,
+      compared: l.compared.map((c) => ({ id: c.id, ref: caseRef(c), title: c.title })) },
     messages: messages.map((m) => ({
       id: m.id, role: m.role, content: m.content, sources: m.sources, status: m.status, plan: m.plan, trace: m.trace, citations: m.citations,
       error: m.error, provider: m.provider, model: m.model, startedAt: m.startedAt, completedAt: m.completedAt, createdAt: m.createdAt,

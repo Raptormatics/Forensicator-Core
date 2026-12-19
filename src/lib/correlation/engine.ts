@@ -142,7 +142,7 @@ export function candidateVariants(candidates: PrevalenceCandidate[]): string[] {
  * value) so common values cost one row per host rather than one per evidence
  * row.
  */
-async function hostPrevalence(
+export async function hostPrevalence(
   candidates: PrevalenceCandidate[],
   orgIds: (string | null)[],
   provider?: CorrelationSourceProvider,

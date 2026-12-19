@@ -19,8 +19,10 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim
  *  process") and the appendix has the rest. */
 export function reportCitation(c: Citation): CitationAttrs {
   const label = c.label.replace(/\s+/g, " ").trim();
-  if (REPORT_KINDS.has(c.kind)) return { kind: c.kind as CitationKind, id: c.id, label: clip(label, 60), detail: c.detail, href: c.href };
+  if (REPORT_KINDS.has(c.kind) && !c.caseRef) return { kind: c.kind as CitationKind, id: c.id, label: clip(label, 60), detail: c.detail, href: c.href };
   const type = c.kind.replace(/^host_/, "").replace(/^ram_/, "RAM ").replace(/^pcap_/, "network ").replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
+  // Another case's record: the report must not show it as one of its own case.
+  if (c.caseRef) return { kind: "record", id: `${c.caseRef}:${c.kind}:${c.id}`, label: `${c.caseRef} ${type}`, detail: [label, c.detail].filter(Boolean).join(" · "), href: c.href };
   const short = !c.kind.startsWith("host_") && label.length <= 40;
   // Host artifacts start their detail with the type.
   const detail = c.detail?.toLowerCase().startsWith(type.toLowerCase()) ? c.detail.slice(type.length).replace(/^ · /, "") : c.detail;
