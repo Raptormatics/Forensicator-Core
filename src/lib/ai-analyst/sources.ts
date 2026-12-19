@@ -78,8 +78,13 @@ export class RefBook {
 /** Per-run state: the case's normalised data is loaded once, when a step first needs it. */
 export class CaseContext {
   private data: Promise<CaseData> | null = null;
-  constructor(readonly caseId: string) {}
+  /** only: the uploads and investigations to read, when not the whole case. */
+  constructor(readonly caseId: string, readonly only?: Set<string>) {}
   caseData(): Promise<CaseData> { return (this.data ??= loadCaseData(this.caseId)); }
+  /** This case, limited to some of its evidence. Covers findings, logs, RAM, PCAP and host artifacts. */
+  limitedTo(ids: string[]): CaseContext { const c = new CaseContext(this.caseId, new Set(ids)); c.data = this.caseData(); return c; }
+  /** A finding's page is that of the upload or investigation it came from. */
+  has(href: string): boolean { return !this.only || this.only.has(href.slice(href.lastIndexOf("/") + 1)); }
 }
 
 export type SourceManifest = { id: SourceId; label: string; available: boolean; count: number; summary: string };
@@ -96,8 +101,8 @@ const rankOf: Record<string, number> = { important: 4, notable: 3, interesting: 
 export const MAX_ROWS = 60;
 const limitOf = (f: Filters, def = 40) => Math.max(1, Math.min(MAX_ROWS, Number.isFinite(Number(f.limit)) && Number(f.limit) > 0 ? Math.floor(Number(f.limit)) : def));
 
-async function uploads(caseId: string) {
-  const live = { caseId, archivedAt: null };
+async function uploads({ caseId, only }: CaseContext) {
+  const live = { caseId, archivedAt: null, ...(only ? { id: { in: [...only] } } : {}) };
   const [log, ram, pcap, host] = await Promise.all([
     prisma.logUpload.findMany({ where: live, select: { id: true, hostname: true, filename: true } }),
     prisma.ramUpload.findMany({ where: live, select: { id: true, hostname: true, filename: true } }),
@@ -113,7 +118,7 @@ const byHost = <T extends { hostname: string | null }>(list: T[], host?: string)
 
 /** What the case holds, per source: shown as the context chips and given to the planner. */
 export async function caseManifest(ctx: CaseContext): Promise<Manifest> {
-  const [data, up] = await Promise.all([ctx.caseData(), uploads(ctx.caseId)]);
+  const [data, up] = await Promise.all([ctx.caseData(), uploads(ctx)]);
   const logIds = up.log.map((u) => u.id), ramIds = up.ram.map((u) => u.id), pcapIds = up.pcap.map((u) => u.id), hostIds = up.host.map((u) => u.id);
   const [logCount, logApps, logSpan, procs, conns, convs, dns, kinds] = await Promise.all([
     logIds.length ? prisma.logEvent.count({ where: { uploadId: { in: logIds } } }) : 0,
@@ -173,7 +178,7 @@ export async function retrieve(ctx: CaseContext, source: SourceId, f: Filters, b
       const t = (f.text ?? "").toLowerCase();
       const from = date(f.from), to = date(f.to);
       const inEvidence = t ? await findingsMentioning(ctx.caseId, f.text!) : new Set<string>();
-      const all = data.findings.filter((x) => x.status !== "false_positive"
+      const all = data.findings.filter((x) => x.status !== "false_positive" && ctx.has(x.href)
         && (!min || x.rank >= min)
         && (!f.host || (x.host ?? "").toLowerCase().includes(f.host.toLowerCase()))
         && (!f.kind || !(f.kind in SOURCE_LABEL) || x.source === f.kind)
@@ -229,10 +234,10 @@ export async function retrieve(ctx: CaseContext, source: SourceId, f: Filters, b
       });
       return { label: "Case notes", lines, rows: lines.length, total: null };
     }
-    case "logs": return logs(await uploads(ctx.caseId), f, limit, book);
-    case "ram": return ram(await uploads(ctx.caseId), f, limit, book);
-    case "pcap": return pcap(await uploads(ctx.caseId), f, limit, book);
-    case "host": return host(await uploads(ctx.caseId), f, limit, book);
+    case "logs": return logs(await uploads(ctx), f, limit, book);
+    case "ram": return ram(await uploads(ctx), f, limit, book);
+    case "pcap": return pcap(await uploads(ctx), f, limit, book);
+    case "host": return host(await uploads(ctx), f, limit, book);
   }
 }
 

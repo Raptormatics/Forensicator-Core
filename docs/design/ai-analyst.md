@@ -113,12 +113,29 @@ Up to four others, all of the same organization, fixed for the conversation.
 - *Access* to the conversation needs access to every case in it. It is deleted with any of them, as the
   answers quote them all. The audit log gets one entry per case, with that case's records.
 
+**Scheduled questions (Enterprise, built 2026-12-19).** `AiSchedule`: asked when evidence is added, daily or
+weekly. `schedule-runner.ts` looks once a minute, in the web process, where the analyst's worker is: a second
+worker in the workers process would run two model calls at once.
+
+- *What is new is worked out in code* (`schedule-changes.ts`), by comparing what the case holds with what it
+  held at the last answer. The model gets it as a list (`AiMessage.changes`) and the page shows the same list.
+  Asked to find out by itself, a model reports whatever its last answer left out as new.
+- *New evidence is read by itself first* (`freshSteps`, `CaseContext.limitedTo`): a new log's 60 rows would
+  otherwise be lost among 200,000 old ones.
+- *Only its own last answer is given as history*, not the follow-ups people asked in between.
+- *It runs with its author's rights*, and the license, case, policy and access are checked at every run. What
+  waiting can't put right (a lost account, a deleted case) pauses it.
+- *People go first*: scheduled answers have a lower queue priority, and at most two are queued at once, so
+  none waits long enough to be taken for lost (`STALE_MS`).
+- *An empty list of sources means everything*, decided when it is asked, so a kind of data added later is read.
+- *Emails* say that there is an answer and link to it, never what it says.
+
 The worker starts on first use because the overlay replaces `instrumentation.ts`. The overlay also
 replaces the sidebar, the case page and the case DELETE route: changes there are made in both.
 
 ## Not built
 
-Enterprise: scheduled questions. Core: bookmarking cited records.
+Core: bookmarking cited records.
 
 ## Signing in with a ChatGPT or Gemini account
 

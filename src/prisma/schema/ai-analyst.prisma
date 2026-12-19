@@ -41,6 +41,9 @@ model AiMessage {
   trace          Json?
   /// Citation id → record: { "L3": { kind, id, label, detail, href } }.
   citations      Json?
+  /// Asked on a schedule (Enterprise): what is new since the question was last answered,
+  /// { since, lines, evidence: { caseId: [upload and investigation ids] } }. On question and answer.
+  changes        Json?
   error          String?  @db.Text
   provider       String?
   model          String?

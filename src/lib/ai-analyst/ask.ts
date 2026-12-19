@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { readQuestion } from "./access";
 import { SOURCE_IDS } from "./sources";
+import type { Changes } from "./agents";
 import { getAiConfig } from "@/lib/settings/system";
 import { aiPolicy } from "@/lib/ai/policy";
 import type { AuthActor } from "@/lib/auth/api-guard";
@@ -24,13 +25,15 @@ export async function checkAsk(actor: AuthActor, organizationId: string | null, 
   return q;
 }
 
-/** Records the question and a queued answer, and queues the answer. */
-export async function ask(conversationId: string, actorId: string, q: { question: string; sources: string[] }): Promise<string> {
-  await prisma.aiMessage.create({ data: { conversationId, role: "user", content: q.question, sources: q.sources, createdById: actorId } });
+/** Records the question and a queued answer, and queues the answer. changes: asked on a schedule
+ *  (Enterprise), so it waits for the questions people ask. */
+export async function ask(conversationId: string, actorId: string, q: { question: string; sources: string[] }, changes?: Changes): Promise<string> {
+  const scheduled = changes ? { changes: changes as never } : {};
+  await prisma.aiMessage.create({ data: { conversationId, role: "user", content: q.question, sources: q.sources, createdById: actorId, ...scheduled } });
   // Created a moment later, so it sorts after its question.
-  const answer = await prisma.aiMessage.create({ data: { conversationId, role: "assistant", content: "", sources: q.sources, status: "queued", createdById: actorId, createdAt: new Date(Date.now() + 1) } });
+  const answer = await prisma.aiMessage.create({ data: { conversationId, role: "assistant", content: "", sources: q.sources, status: "queued", createdById: actorId, createdAt: new Date(Date.now() + 1), ...scheduled } });
   await prisma.aiConversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
-  try { await enqueueAnswer(answer.id); }
+  try { await enqueueAnswer(answer.id, { background: !!changes }); }
   catch (e) {
     // The queue is unreachable: fail the answer, or it would block the conversation.
     console.error("[ai-analyst] could not queue the answer:", e);

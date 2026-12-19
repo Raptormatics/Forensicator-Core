@@ -28,6 +28,7 @@ export async function GET(req: NextRequest, props: Params) {
       compared: l.compared.map((c) => ({ id: c.id, ref: caseRef(c), title: c.title })) },
     messages: messages.map((m) => ({
       id: m.id, role: m.role, content: m.content, sources: m.sources, status: m.status, plan: m.plan, trace: m.trace, citations: m.citations,
+      changes: m.changes ? { since: (m.changes as { since?: string }).since ?? null, lines: (m.changes as { lines?: string[] }).lines ?? [] } : null,
       error: m.error, provider: m.provider, model: m.model, startedAt: m.startedAt, completedAt: m.completedAt, createdAt: m.createdAt,
     })),
     running: messages.some((m) => RUNNING.includes(m.status)),

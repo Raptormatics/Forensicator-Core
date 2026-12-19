@@ -2,8 +2,8 @@
 
 /**
  * Enterprise slots on the AI Analyst page — Core stubs, rendering nothing. The Enterprise overlay
- * replaces this file with the organization's shared prompts and the picker of other cases to read
- * with this one. Keep the exports identical to the overlay's version.
+ * replaces this file with the organization's shared prompts, the picker of other cases to read with
+ * this one, and questions asked on a schedule. Keep the exports identical to the overlay's version.
  */
 import type { ReactNode } from "react";
 
@@ -35,3 +35,21 @@ export function useComparedCases(_o: {
   return NONE;
 }
 const NONE = { ids: [], holds: [], picker: null };
+
+/** Questions asked on a schedule. list: those of the case, or of every case when none is chosen;
+ *  button: schedule the question in the box; form: when to ask it. */
+export function useSchedules(_o: {
+  caseId: string;
+  /** What is in the question box, and the context selected; all: everything the case has. */
+  question: string; sources: string[]; all: boolean;
+  /** Other cases the question reads. */
+  compare: string[];
+  canAsk: boolean;
+  /** Changes when an answer is finished: the list is read again. */
+  version: unknown;
+  /** Puts a question in the box; no sources: everything. */
+  apply: (p: UsablePrompt) => void;
+  open: (caseId: string, conversationId: string) => void;
+}): { list: ReactNode; button: ReactNode; form: ReactNode; editing: boolean } {
+  return { list: null, button: null, form: null, editing: false };
+}

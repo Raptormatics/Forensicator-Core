@@ -8,7 +8,7 @@ import { getAiConfig } from "@/lib/settings/system";
 import { AiProviderError } from "@/lib/ai/provider";
 import { CLOSED_STATUS } from "@/lib/cases/case-lock";
 import { CaseContext, RefBook, caseManifest, manifestText, retrieve, SOURCE_IDS, type Filters, type Manifest, type SourceId } from "./sources";
-import { analystPrompt, caseAnalystPrompt, checkCitations, completePlan, contextTokensFor, describeFilters, namesToLookUp, parsePlan, planAcross, planPrompt, synthesisPrompt, type CaseName, type Plan, type Turn } from "./agents";
+import { analystPrompt, caseAnalystPrompt, checkCitations, completePlan, contextTokensFor, describeFilters, freshSteps, namesToLookUp, parsePlan, planAcross, planPrompt, synthesisPrompt, type CaseName, type Changes, type Plan, type Turn } from "./agents";
 import { sharedValues, type SharedValues } from "./cross-case";
 import { caseRef } from "./access";
 import { openCaseAi, maskedText } from "@/lib/ai/case-ai";
@@ -67,7 +67,7 @@ export async function runAnswer(answerId: string): Promise<void> {
       data: shown.map(({ caseId, ...s }) => ({
         actorId: answer.createdById, actorEmail: conv.createdByEmail, action: "ai_analyst_answer", resourceType: "case", resourceId: caseId,
         organizationId: conv.organizationId,
-        metadata: { conversationId: conv.id, messageId: answerId, outcome, ...s, ...masked(), ...more, seconds: secs(answer.createdAt.getTime()) } as never,
+        metadata: { conversationId: conv.id, messageId: answerId, outcome, ...(answer.changes ? { scheduled: true } : {}), ...s, ...masked(), ...more, seconds: secs(answer.createdAt.getTime()) } as never,
       })),
     }).catch((e) => console.error("[ai-analyst] audit log:", e));
   };
@@ -102,7 +102,9 @@ export async function runAnswer(answerId: string): Promise<void> {
         // An earlier answer tells what its sources said: those the policy keeps from this service stay out.
         && (next.sources as string[]).every(mayRead)) turns.push({ question: thread[i].content, answer: next.content });
     }
-    const recent = turns.slice(-3);
+    // Asked on a schedule: only its own last answer matters, not what was asked in between.
+    const changes = answer.changes as unknown as Changes | null;
+    const recent = changes ? turns.filter((t) => t.question === question).slice(-1) : turns.slice(-3);
 
     await save({ status: "planning", startedAt: new Date(), provider: ai.provider, model: ai.model });
     const selected = (answer.sources as string[]).filter((s): s is SourceId => (SOURCE_IDS as string[]).includes(s));
@@ -145,12 +147,13 @@ export async function runAnswer(answerId: string): Promise<void> {
     let parsedPlan: Plan = { approach: "", steps: [], fallback: true };
     try {
       const reply = await call(planPrompt({
-        question, manifest: cases.map((c) => manifestText(c.manifest, available)).join("\n\n"), selected: available, turns: recent,
+        question, changes, manifest: cases.map((c) => manifestText(c.manifest, available)).join("\n\n"), selected: available, turns: recent,
         // Without their ids: an id in a filter would find nothing.
         cases: names, shared: tellingLines.slice(0, 15).map((l) => l.replace(/^\[V\d+\] /, "- ")),
       }), { json: true, maxTokens: across ? 1200 : 800 });
       const parsed = parsedPlan = parsePlan(reply, available, across ? cases.map((c) => c.ref) : []);
       plan = across ? planAcross(parsed, cases) : completePlan(parsed, available);
+      plan = { ...plan, steps: [...freshSteps(cases, changes), ...plan.steps] };
     } catch (e) {
       if (!(e instanceof AiProviderError)) throw e;
       throw new Error(`The AI service did not answer: ${e.message}`);
@@ -166,16 +169,18 @@ export async function runAnswer(answerId: string): Promise<void> {
     for (const [i, step] of plan.steps.entries()) {
       t0 = Date.now();
       const c = cases.find((x) => x.ref === step.caseRef) ?? cases[0];
-      const of = across ? `${c.ref} · ` : "";
+      const of = `${across ? `${c.ref} · ` : ""}${step.fresh ? "New · " : ""}`;
+      if (!step.fresh && plan.steps[i - 1]?.fresh) book.logonsGiven = false; // those of the new logs only
       if (across && current !== c.ref) book.forCase(current = c.ref);
       const n = trace.push({ step: i + 1, source: step.source, label: of + step.source, detail: `${describeFilters(step.filters)}${step.why ? ` · ${step.why}` : ""}`, status: "running" }) - 1;
       await save({});
       try {
-        const r = await retrieve(c.ctx, step.source, step.filters, book);
+        const r = await retrieve(step.fresh ? c.ctx.limitedTo(changes!.evidence[c.id]) : c.ctx, step.source, step.filters, book);
+        if (step.fresh && !r.rows) { trace.splice(n, 1); continue; } // nothing new of this kind
         trace[n] = { ...trace[n], label: of + r.label, status: "done", rows: r.rows, total: r.total, seconds: secs(t0), note: r.note };
         coverage.push(`- ${of}${r.label}, ${describeFilters(step.filters)}: ${rowsRead(r)}${r.note ? ` (${r.note})` : ""}`);
         const fresh = r.lines.filter((l) => { const id = l.slice(0, l.indexOf("]")); if (given.has(id)) return false; given.add(id); return true; });
-        if (fresh.length) results.push({ ref: c.ref, label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh]), total: r.total, read: rowsRead(r) });
+        if (fresh.length) results.push({ ref: c.ref, label: step.fresh ? `NEW SINCE THE LAST ANSWER: ${r.label}` : r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh]), total: r.total, read: rowsRead(r) });
       } catch (e) {
         trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
         coverage.push(`- ${of}${step.source}, ${describeFilters(step.filters)}: the search FAILED, nothing was read`);
@@ -299,7 +304,7 @@ export async function runAnswer(answerId: string): Promise<void> {
       save({ content: part.text, citations: cite(part.used) }).catch(() => {}).finally(() => { saving = false; });
     };
     try {
-      reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes, cases: names, verdict: shared?.verdict, lookups }), { maxTokens: 3000, onText });
+      reply = await call(synthesisPrompt({ question, turns: recent, approach: plan.approach, coverage: coverage.join("\n"), evidence, fromNotes, cases: names, verdict: shared?.verdict, lookups, changes }), { maxTokens: 3000, onText });
     } catch (e) {
       if (e instanceof Stopped) throw e;
       throw new Error(`The AI service did not answer: ${(e as Error).message}`);

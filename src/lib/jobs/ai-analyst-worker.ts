@@ -41,7 +41,8 @@ export async function dequeueAnswer(answerId: string): Promise<void> {
   if (job && !(await job.isActive())) await job.remove().catch(() => {}); // just started: it stops itself
 }
 
-export async function enqueueAnswer(answerId: string): Promise<void> {
+/** background: taken up only when nobody's own question is waiting (BullMQ: no priority goes first). */
+export async function enqueueAnswer(answerId: string, opts: { background?: boolean } = {}): Promise<void> {
   ensureAnalystWorker();
-  await queue().add("answer", { answerId }, { jobId: answerId });
+  await queue().add("answer", { answerId }, { jobId: answerId, ...(opts.background ? { priority: 10 } : {}) });
 }

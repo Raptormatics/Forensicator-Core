@@ -12,9 +12,24 @@
  */
 import { FILTER_KEYS, SOURCE_INFO, type Filters, type SourceId } from "./sources";
 
-export type PlanStep = { source: SourceId; filters: Filters; why: string; /** The case it reads, when there are several (none named: every one). */ caseRef?: string; /** Added by completePlan, not asked for by the planner. */ added?: boolean };
+export type PlanStep = { source: SourceId; filters: Filters; why: string; /** The case it reads, when there are several (none named: every one). */ caseRef?: string; /** Added by completePlan, not asked for by the planner. */ added?: boolean; /** Reads only the evidence added since a scheduled question was last answered. */ fresh?: boolean };
 export type Plan = { approach: string; steps: PlanStep[]; fallback: boolean };
 export type Turn = { question: string; answer: string };
+
+/** A question asked on a schedule (Enterprise): what is new since its last answer, worked out by the
+ *  code. since: null the first time. evidence: the new uploads and investigations, by case. */
+export type Changes = { since: string | null; lines: string[]; evidence: Record<string, string[]> };
+
+const changesText = (c: Changes | null | undefined) => (c?.since && c.lines.length ? [
+  `NEW SINCE THIS QUESTION WAS LAST ANSWERED (${c.since.slice(0, 16).replace("T", " ")} UTC), worked out by Forensicator and complete:`, ...c.lines.map((l) => `- ${l}`),
+] : []);
+
+/** Steps that read the new evidence by itself: in a large case its rows would be lost among the old. */
+export function freshSteps(cases: { id: string; ref: string; available: SourceId[] }[], changes: Changes | null): PlanStep[] {
+  if (!changes?.since) return [];
+  return cases.flatMap((c) => (changes.evidence[c.id]?.length ? (["findings", "logs", "ram", "pcap", "host"] as const).filter((s) => c.available.includes(s))
+    .map((source): PlanStep => ({ source, filters: { limit: rowsPerCase(cases.length) >= 40 ? 30 : 15 }, why: "added since the last answer", added: true, fresh: true, ...(cases.length > 1 ? { caseRef: c.ref } : {}) })) : []));
+}
 
 export const MAX_STEPS = 6;
 /** When several cases are read. A step that names no case is one step here and runs in each. */
@@ -60,7 +75,7 @@ function history(turns: Turn[]): string {
 /** The mark tells the model, and masking, that a word may be cut. */
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
-export function planPrompt(o: { question: string; manifest: string; selected: SourceId[]; turns: Turn[]; cases?: CaseName[]; shared?: string[] }): string {
+export function planPrompt(o: { question: string; manifest: string; selected: SourceId[]; turns: Turn[]; cases?: CaseName[]; shared?: string[]; changes?: Changes | null }): string {
   const across = o.cases && o.cases.length > 1 ? o.cases : null;
   return [
     "You are the planning agent of a digital forensics and incident response (DFIR) assistant.",
@@ -81,6 +96,7 @@ export function planPrompt(o: { question: string; manifest: string; selected: So
     ...(across ? [] : ["- limit: rows wanted, at most 60"]),
     "",
     history(o.turns),
+    ...changesText(o.changes),
     `QUESTION: ${o.question}`,
     "",
     `Reply with one JSON object only: {"approach": "<one sentence>", "steps": [{${across ? `"case": "<${across.map((c) => c.ref).join(" | ")} | all>", ` : ""}"source": "<one of: ${o.selected.join(", ")}>", "filters": {...}, "why": "<short reason>"}]}`,
@@ -252,7 +268,8 @@ export function caseAnalystPrompt(o: { question: string; cases: CaseName[]; ref:
   ].join("\n");
 }
 
-export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: string; coverage: string; evidence: string; fromNotes: boolean; cases?: CaseName[]; verdict?: string; lookups?: string[] }): string {
+export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: string; coverage: string; evidence: string; fromNotes: boolean; cases?: CaseName[]; verdict?: string; lookups?: string[]; changes?: Changes | null }): string {
+  const news = changesText(o.changes);
   const across = o.cases && o.cases.length > 1 ? o.cases : null;
   return [
     "You are the lead analyst of a DFIR assistant, answering a forensic analyst's question about a case.",
@@ -264,7 +281,9 @@ export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: 
     "Rules:", ...RULES, ...(across ? CASE_RULES : []),
     "",
     "Shape of the answer (Markdown), 400 words or fewer unless the question asks for a full list, timeline or report:",
-    "- Start with a direct answer in two or three sentences.",
+    news.length
+      ? "- Start with \"## What is new\": in at most four bullets, what the new evidence adds to or changes in the answer, citing rows from the sections marked NEW. If it changes nothing, say exactly that. Then \"## Answer\": a direct answer as the case stands now, in two or three sentences."
+      : "- Start with a direct answer in two or three sentences.",
     "- Then the detail, under short \"## \" headings where it helps; bullets and tables of key facts are welcome.",
     "- End with \"## Gaps\" (what the evidence does not show) and \"## Next steps\" (concrete actions for the analyst, as bullets).",
     "",
@@ -283,6 +302,8 @@ export function synthesisPrompt(o: { question: string; turns: Turn[]; approach: 
       "LOOKED UP BY NAME in every record of the selected data of each case (this settles where each is; NOT FOUND means it is not there):",
       ...o.lookups.map((l) => `- ${l}`),
     ] : []),
+    ...news,
+    ...(news.length ? ["Only what is listed there is new. Something the earlier answer did not mention is not new for that reason: say it was there before."] : []),
     `QUESTION: ${o.question}`,
   ].filter((l) => l !== "").join("\n");
 }

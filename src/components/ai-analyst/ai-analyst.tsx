@@ -10,10 +10,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, CircleX, ClipboardList, Copy, Loader2, MessageSquarePlus,
-  BookmarkPlus, FileText, NotebookPen, Pencil, RotateCcw, Send, Sparkles, Square, Trash2, User,
+  BookmarkPlus, CalendarClock, FileText, NotebookPen, Pencil, RotateCcw, Send, Sparkles, Square, Trash2, User,
 } from "lucide-react";
 import { AddToReport } from "./add-to-report";
-import { useComparedCases, useSharedPrompts, type ComparedCase } from "@/components/enterprise-slots/ai-analyst";
+import { useComparedCases, useSchedules, useSharedPrompts, type ComparedCase } from "@/components/enterprise-slots/ai-analyst";
 import { AnswerMarkdown, kindLabel, nextSteps, type Citation } from "./answer-markdown";
 
 type Info = {
@@ -34,7 +34,7 @@ type CaseInfo = {
 type TraceStep = { step: number; source: string; label: string; detail: string; status: "running" | "done" | "failed"; rows?: number; total?: number | null; seconds?: number; note?: string };
 type Message = {
   id: string; role: "user" | "assistant"; content: string; sources: string[]; status: string; trace: TraceStep[] | null;
-  citations: Record<string, Citation> | null; error: string | null; model: string | null; startedAt: string | null; completedAt: string | null; createdAt: string;
+  citations: Record<string, Citation> | null; changes: { since: string | null; lines: string[] } | null; error: string | null; model: string | null; startedAt: string | null; completedAt: string | null; createdAt: string;
 };
 type Thread = { conversation: { id: string; title: string; caseId: string; compared: ComparedCase[] }; messages: Message[]; running: boolean };
 
@@ -163,6 +163,12 @@ export function AiAnalyst() {
   }
 
   const shared = useSharedPrompts({ question, sources: [...selected], apply: (p) => { applyTemplate(p); setNaming(null); } });
+  const usable = sources.filter((s) => s.available && allowedSource(s.id)).map((s) => s.id);
+  const schedules = useSchedules({
+    caseId, question, sources: usable.filter((s) => selected.has(s)), all: usable.length > 0 && usable.every((s) => selected.has(s)), compare: others.ids,
+    canAsk: !!info?.ai.enabled && !!info?.policy.allowed && !!caseInfo && !caseInfo.case.closed, version: thread?.running,
+    apply: (p) => { applyTemplate(p.sources.length ? p : { ...p, sources: usable }); setNaming(null); }, open: go,
+  });
 
   async function savePrompt() {
     if (!naming?.title.trim() || !question.trim()) return;
@@ -250,6 +256,7 @@ export function AiAnalyst() {
           )}
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+          {caseId && schedules.list}
           {caseInfo?.conversations.length === 0 && <p className="px-2 py-4 text-xs text-zinc-600">No conversations about this case yet.</p>}
           {caseInfo?.conversations.map((c) => (
             <div key={c.id} className={`group flex items-start gap-1 rounded px-2 py-1.5 ${c.id === convId ? "bg-zinc-800/70" : "hover:bg-zinc-900"}`}>
@@ -276,7 +283,7 @@ export function AiAnalyst() {
         <div ref={scroller} className="flex-1 overflow-y-auto">
           <div className="max-w-4xl mx-auto px-6 py-5 space-y-5">
             {error && <p className="rounded border border-red-900/60 bg-red-950/30 px-3 py-2 text-xs text-red-300">{error}</p>}
-            {!caseId && <Intro />}
+            {!caseId && <><Intro />{schedules.list}</>}
             {caseInfo && !thread && <CaseOverview info={caseInfo} />}
             {thread?.messages.map((m, i) => m.role === "user"
               ? <Question key={m.id} m={m} sources={info?.sources ?? []} />
@@ -349,8 +356,8 @@ export function AiAnalyst() {
                   {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} Ask
                 </button>
               </div>
-              {shared.form}
-              {naming && !shared.editing && (
+              {schedules.form ?? shared.form}
+              {naming && !shared.editing && !schedules.editing && (
                 <form onSubmit={(e) => { e.preventDefault(); savePrompt(); }} className="flex items-center gap-2 text-[11px]">
                   <input autoFocus value={naming.title} onChange={(e) => setNaming({ ...naming, title: e.target.value })} maxLength={80} placeholder="Name this prompt" aria-label="Prompt name"
                     className="flex-1 max-w-sm rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 focus:border-teal-600 focus:outline-none" />
@@ -363,8 +370,9 @@ export function AiAnalyst() {
                 <button onClick={() => setShowPrompts((v) => !v)} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200">
                   <Sparkles className="h-3 w-3" /> Prompts <ChevronDown className={`h-3 w-3 transition-transform ${showPrompts ? "rotate-180" : ""}`} />
                 </button>
-                {!naming && !shared.editing && question.trim() && <button onClick={() => setNaming({ title: "" })} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"><BookmarkPlus className="h-3 w-3" /> Save prompt</button>}
-                {!naming && question.trim() && shared.button}
+                {!naming && !shared.editing && !schedules.editing && question.trim() && <button onClick={() => setNaming({ title: "" })} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"><BookmarkPlus className="h-3 w-3" /> Save prompt</button>}
+                {!naming && !schedules.editing && question.trim() && shared.button}
+                {!naming && !shared.editing && question.trim() && schedules.button}
                 <span className="ml-auto">{thread?.running ? "Answering… you can leave this page and come back." : "Ctrl+Enter to ask · the agents read only the selected sources"}</span>
               </div>
             </div>
@@ -406,6 +414,13 @@ function Question({ m, sources }: { m: Message; sources: Info["sources"] }) {
       <div className="min-w-0 pt-0.5">
         <p className="text-sm text-zinc-100 whitespace-pre-wrap">{m.content}</p>
         <p className="text-[10px] text-zinc-600 mt-1">Context: {m.sources.map((s) => sources.find((x) => x.id === s)?.label ?? s).join(", ")}</p>
+        {m.changes && (
+          <div className="mt-2 rounded border border-zinc-800 bg-zinc-900/50 px-2.5 py-1.5 text-[11px] text-zinc-400">
+            <p className="flex items-center gap-1.5 text-zinc-300"><CalendarClock className="h-3 w-3 text-teal-400" /> Asked on schedule, {new Date(m.createdAt).toLocaleString()}</p>
+            {m.changes.since && <p className="mt-1">{m.changes.lines.length ? `New since ${new Date(m.changes.since).toLocaleString()}:` : `Nothing new in the case since ${new Date(m.changes.since).toLocaleString()}.`}</p>}
+            {m.changes.lines.length > 0 && <ul className="list-disc pl-4">{m.changes.lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
+          </div>
+        )}
       </div>
     </div>
   );
