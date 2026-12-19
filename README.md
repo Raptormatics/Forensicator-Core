@@ -5,7 +5,7 @@ Free, Self-Hosted Digital Forensics & Incident Response (DFIR) Platform
 </h3>
 
 <p align="center">
-Ingest evidence from memory, disk images, network captures, host artifacts, and logs. Keep it in a hashed, chain-of-custody Evidence Store, enrich it against threat intelligence, correlate it across hosts and cases, and write it up in a full report editor — all from one self-hosted app.
+Ingest evidence from memory, disk images, network captures, host artifacts, and logs. Keep it in a hashed, chain-of-custody Evidence Store, enrich it against threat intelligence, correlate it across hosts and cases, ask an AI Analyst what happened, and write it up in a full report editor — all from one self-hosted app.
 </p>
 
 <picture>
@@ -30,7 +30,7 @@ Forensicator Core:
 * Builds a cross-investigation Host profile — finding counts, IOC hits, persistence events — every time a hostname shows up again
 * Correlates findings across uploads into a single narrative and relationship graph per case
 * Writes case reports in the **Report Studio** — templates, live tables from the case's data, citations, revisions, AI drafting — and exports them to PDF, Word, HTML or Markdown with masking rules
-* Answers questions about a case with the **AI Analyst**, and analyses single findings, with a local or hosted model (Ollama, OpenAI, Anthropic, or any OpenAI-compatible endpoint)
+* Answers plain-language questions about a case with the **AI Analyst**, citing the evidence behind each answer, on a local model (Ollama) or a hosted one (OpenAI, Azure OpenAI, Anthropic, Google Gemini, or any OpenAI-compatible endpoint)
 * Ships with a signed, offline-capable update mechanism — online, offline `.fpk` package, or CLI
 
 ---
@@ -131,7 +131,7 @@ sudo ./deploy/uninstall.sh
 Each of the following is its own upload type with independent background processing, a detail page with per-artifact-type tabs, and its own no-code detection-rule builder:
 
 * **RAM Analysis** — Volatility3-based memory image analysis (processes, network connections, malfind/injection detection, and more)
-* **PCAP Analysis** — network capture analysis: conversations, DNS queries, extracted IOCs
+* **PCAP Analysis** — network capture analysis: IPv4 and IPv6 conversations, DNS queries, extracted IOCs
 * **Log Analysis** — upload any raw log file (including raw `.evtx`, UTF-16 and `.gz` logs), pick a built-in or custom decoder, and get normalized events, extracted IOCs, and detection-rule matches. Built-in Windows decoders cover Security, Sysmon, PowerShell, Defender, Task Scheduler, WMI-Activity, BITS-Client, RDP (RCM/LSM), Directory Service, DFS Replication and DNS Server channels, plus Tomcat Catalina logs Linux decoders cover syslog in both the traditional and the RFC 3339 timestamp format (current Ubuntu/Debian, `journalctl -o short-iso`), auth.log/secure (SSH, sudo, user management), auditd, and dpkg/apt history.
 * **Sigma detection** — Core's own SigmaHQ rule library (download or update the Core, Core+, Core++ or All-rules package in Settings → Threat Intel Providers) runs against every Log Analysis upload: Windows event logs (Security, Sysmon, PowerShell and other channels), Linux auth/syslog/auditd, web server, firewall and Zeek logs, and cloud audit logs uploaded as JSON lines (CloudTrail, Azure, GCP, Okta, GitHub, M365, Kubernetes). Matches become findings on the upload and appear under Intelligence → Sigma Detections next to the collector's Sigma hits, with a searchable rule library where rules can be turned off. Existing uploads can be re-scanned with **Run Sigma rules**
 * **Host Artifacts (Windows)** — upload the collector's host folder in one step (**Collector folder** mode routes every file by its path and verifies each one's SHA-256 against the collector's CollectionManifest), or individual artifacts: registry hives + transaction logs (SYSTEM, SOFTWARE, SECURITY, SAM, DEFAULT, Amcache, NTUSER/UsrClass, plus RegBack/Windows.old/restore-point copies), every regipy plugin result (SAM accounts and group membership, LSA secret names, cached domain logons, installed programs, IFEO, WDigest/LSA configuration, ...), Prefetch, LNK/Jump Lists/Shellbags, $MFT/$UsnJrnl (any volume)/$LogFile/SRUM, Windows Search (ESE and Windows 11 SQLite), Defender quarantine/DetectionHistory/Support logs, WER, Recycle Bin ($I and $R), Notifications, BITS (qmgr*.dat and qmgr.db, including carved deleted jobs), Windows Timeline, WMI permanent subscriptions and repository, application artifacts (remote-access tool logs, Notepad/Notepad++ unsaved text, cloud-sync and EDR logs), pagefile/swapfile/hiberfil indicator sweeps, and LOG4J/GPResult/RAM-triage extras — paired with the [Forensicator collector](https://github.com/Johnng007/Live-Forensicator)'s `-WINARTIFACTS` flag
@@ -156,11 +156,27 @@ Each of the following is its own upload type with independent background process
 * **Finalise** — lock a report as final: its PDF and Word files are stored in the case's Evidence Store with a hash, and each cited evidence item's chain of custody records that it was cited
 * **Data exports** — case data as CSV, JSON or ZIP
 
-### AI
+### AI Analyst
 
-* **AI Analyst** — ask questions about a case in plain language. A planner picks what to read from the findings, timeline, logs, memory, network captures and host artifacts you select, and the answer cites the records it rests on. Twelve suggested prompts to start from, follow-up questions, and answers you can save as case notes or tasks
-* AI-assisted analysis — per-finding verdicts and case correlation narratives from a local (Ollama) or commercial LLM (OpenAI, Anthropic, or any OpenAI-compatible endpoint)
-* AI report drafting in the Report Studio, with the same providers
+Ask a case a question the way you'd ask a colleague: *"How did they get in?"*, *"What ran after that?"*, *"Which of these are false positives?"* Go to **Intelligence → AI Analyst**, or click **Ask about this case** on a case page.
+
+* **Reads the whole case** — findings, timeline, indicators, case notes, log events, memory, network captures, and Windows, Linux and macOS host artifacts. Everything is selected at first; leave out what you don't want read
+* **Agents, not one big prompt** — a planner decides what to look for, source agents read large results, and a lead analyst writes the answer. Searches are read-only and limited to the case; the model never touches the database
+* **Cites its evidence** — answers cite the records they rest on, and citations that don't match a real record are removed. Each answer lists the searches it ran, what the evidence doesn't show, and suggested next steps
+* **Live answers** — text appears as it's written; cancel at any time, ask follow-ups, or leave the page and come back
+* **Prompts** — suggested prompts to start from and edit, and your own saved ones
+* **Put answers to work** — save one as a case note, turn its next steps into tasks, or add it to a draft report with its citations, marked AI-assisted
+* **On the record** — the audit log keeps the model and every record it was given, also when an answer was cancelled or failed
+
+> ⚠️ AI can be wrong, and small local models more often. Check the cited records before you act on an answer.
+
+[Forensicator Enterprise](https://forensicator.io/enterprise.html#ai-analyst) adds scheduled questions, questions across several cases, a shared prompt library, and an AI policy that masks sensitive values before they reach a cloud model. See the [AI Analyst guide](https://docs.forensicator.io/intelligence/ai-analyst/).
+
+### More AI, always optional
+
+* **Finding analysis** — a verdict on a single finding, and narratives for case correlations
+* **Report drafting** — draft report sections from the case's own data in the Report Studio
+* **Your choice of model** — with Ollama, case data stays on your network; with a hosted service, the records read for a question are sent to it, and the page says so. Nothing runs until an administrator turns AI on
 
 ### Platform
 
@@ -224,7 +240,7 @@ Each of the following is its own upload type with independent background process
 
 <details>
 
-<summary>AI Analysis</summary>
+<summary>AI Analyst</summary>
 
 <img width="1527" height="1029" alt="image" src="https://github.com/user-attachments/assets/e11a7785-05c1-41d7-b2cf-f962ddff67bb" />
 
