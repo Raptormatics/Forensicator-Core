@@ -35,8 +35,11 @@ const RULES = [
  *  would pass the check and point at another record. */
 function history(turns: Turn[]): string {
   if (!turns.length) return "";
-  return ["EARLIER IN THIS CONVERSATION:", ...turns.map((t, i) => `Q${i + 1}: ${t.question}\nA${i + 1}: ${t.answer.replace(REF, "").replace(/\s+/g, " ").slice(0, 1200)}`), ""].join("\n");
+  return ["EARLIER IN THIS CONVERSATION:", ...turns.map((t, i) => `Q${i + 1}: ${t.question}\nA${i + 1}: ${clip(t.answer.replace(REF, "").replace(/\s+/g, " "), 1200)}`), ""].join("\n");
 }
+
+/** The mark tells the model, and masking, that a word may be cut. */
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 export function planPrompt(o: { question: string; manifest: string; selected: SourceId[]; turns: Turn[] }): string {
   return [

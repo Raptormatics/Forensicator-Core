@@ -12,6 +12,9 @@ import { prisma } from "@/lib/db/prisma";
 import { getUploadActor } from "@/lib/upload/actor";
 import { getAiQueue } from "@/lib/jobs/queues";
 import { guardCaseOpen } from "@/lib/cases/case-lock";
+import { getAiConfig } from "@/lib/settings/system";
+import { isExternalAi } from "@/lib/ai/provider";
+import { aiPolicy } from "@/lib/ai/policy";
 import { actorOr401, guardOrgAccess } from "@/lib/auth/org-access";
 
 export const runtime = "nodejs";
@@ -32,11 +35,16 @@ export async function POST(request: NextRequest, props: { params: Promise<{ id: 
 
     const finding = await prisma.finding.findUnique({
       where: { id: params.id },
-      select: { id: true, investigationId: true, aiStatus: true },
+      select: { id: true, investigationId: true, aiStatus: true, investigation: { select: { organizationId: true, case: { select: { organizationId: true } } } } },
     });
     if (!finding) return NextResponse.json({ error: "not_found" }, { status: 404 });
     const locked = await guardCaseOpen({ investigationId: finding.investigationId }, "changing its findings");
     if (locked) return locked;
+    const policy = await aiPolicy({
+      use: "finding_analysis", external: isExternalAi(await getAiConfig()), actor: orgActor,
+      organizationId: finding.investigation.case?.organizationId ?? finding.investigation.organizationId,
+    });
+    if (!policy.allowed) return NextResponse.json({ error: policy.reason }, { status: 403 });
 
     if (finding.aiStatus === "processing" && !force) {
       return NextResponse.json({ queued: false, reason: "already_processing", aiStatus: finding.aiStatus });

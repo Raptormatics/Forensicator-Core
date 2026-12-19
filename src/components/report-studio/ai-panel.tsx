@@ -6,7 +6,7 @@ import type { Editor } from "@tiptap/react";
 import { AlertTriangle, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { JNode } from "@/lib/report-studio/doc";
 
-type Info = { enabled: boolean; provider: string; model: string; external: boolean; host: string | null };
+type Info = { enabled: boolean; provider: string; model: string; external: boolean; host: string | null; policy?: { allowed: boolean; reason: string | null; masks: string[] } };
 type Draft = { nodes: JNode[]; cited: number; toConfirm: number; model: string; seconds: number };
 
 /** The heading above the cursor (the section the cursor is in), with its position. */
@@ -97,6 +97,8 @@ export function AiPanel({ reportId, editor, onClose, onUsed }: { reportId: strin
       <div className="flex items-center justify-between"><p className="text-zinc-200 font-medium flex items-center gap-1.5"><Sparkles className="h-3.5 w-3.5 text-violet-300" /> Draft with AI</p><button onClick={onClose} title="Close" className="text-zinc-500"><X className="h-3.5 w-3.5" /></button></div>
       {!info ? <Loader2 className="h-4 w-4 animate-spin text-zinc-500" /> : !info.enabled ? (
         <p className="text-zinc-400">AI drafting needs AI set up: an administrator can set it up in Settings → AI Analysis.</p>
+      ) : info.policy && !info.policy.allowed ? (
+        <p className="text-amber-300">{info.policy.reason}</p>
       ) : (
         <>
           <p className="text-zinc-400">Drafts the section the cursor is in from this case&apos;s findings, timeline, evidence and notes, in the report&apos;s language. Nothing changes until you insert it.</p>
@@ -108,7 +110,7 @@ export function AiPanel({ reportId, editor, onClose, onUsed }: { reportId: strin
           <p className={info.external ? "text-amber-300 flex gap-1" : "text-zinc-500"}>
             {info.external && <AlertTriangle className="h-3.5 w-3.5 shrink-0" />}
             {info.external
-              ? `Sends this case's findings, timeline, evidence list and the report's text to ${info.provider} (${info.model}), a service outside your network.`
+              ? `Sends this case's findings, timeline, evidence list and the report's text to ${info.provider} (${info.model}), a service outside your network.${info.policy?.masks.length ? ` Masked first: ${info.policy.masks.join(", ")}.` : ""}`
               : `Sent to ${info.provider}${info.host ? ` at ${info.host}` : ""} (${info.model}).`}
           </p>
           <button onClick={run} disabled={busy || !section} className="flex w-full items-center justify-center gap-1.5 rounded-md bg-violet-700 px-3 py-1.5 text-white hover:bg-violet-600 disabled:opacity-50">

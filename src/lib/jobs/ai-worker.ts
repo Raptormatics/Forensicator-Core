@@ -8,7 +8,8 @@ import { Worker, Job } from "bullmq";
 import { getRedisConnection } from "./redis";
 import { prisma } from "@/lib/db/prisma";
 import { getAiConfig } from "@/lib/settings/system";
-import { generateAiCompletion, AiProviderError } from "@/lib/ai/provider";
+import { AiProviderError } from "@/lib/ai/provider";
+import { openCaseAi } from "@/lib/ai/case-ai";
 import { buildFindingPrompt, parseAiResponse } from "@/lib/ai/prompt";
 import type { AiEnrichmentJobData } from "./queues";
 import type { JsonObject } from "@/types/json";
@@ -21,7 +22,7 @@ async function processAiAnalysis(job: Job<AiEnrichmentJobData>) {
 
   const finding = await prisma.finding.findUnique({
     where: { id: findingId },
-    include: { investigation: { select: { case: { select: { status: true } } } } },
+    include: { investigation: { select: { caseId: true, organizationId: true, case: { select: { status: true, organizationId: true } } } } },
   });
   if (!finding) {
     console.warn(`[ai-worker] finding ${findingId} not found, skipping`);
@@ -47,7 +48,10 @@ async function processAiAnalysis(job: Job<AiEnrichmentJobData>) {
 
   try {
     const prompt = buildFindingPrompt(finding.data as JsonObject);
-    const raw = await generateAiCompletion(aiConfig, prompt, { timeoutMs: 180_000 });
+    const raw = await (await openCaseAi(aiConfig, {
+      use: "finding_analysis", organizationId: finding.investigation.case?.organizationId ?? finding.investigation.organizationId,
+      caseIds: finding.investigation.caseId ? [finding.investigation.caseId] : [], investigationIds: [finding.investigationId],
+    })).complete(prompt, { timeoutMs: 180_000, jsonReply: true });
     const result = parseAiResponse(raw);
 
     await prisma.finding.update({

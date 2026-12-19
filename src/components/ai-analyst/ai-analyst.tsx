@@ -17,7 +17,7 @@ import { AnswerMarkdown, kindLabel, nextSteps, type Citation } from "./answer-ma
 
 type Info = {
   ai: { enabled: boolean; provider: string; model: string; external: boolean; host: string | null };
-  policy: { allowed: boolean; reason: string | null; sources: string[] | null };
+  policy: { allowed: boolean; reason: string | null; sources: string[] | null; masks: string[] };
   sources: { id: string; label: string; description: string }[];
   templates: { id: string; group: string; title: string; prompt: string; sources: string[] }[];
 };
@@ -241,7 +241,7 @@ export function AiAnalyst() {
           <div className="border-t border-zinc-800 p-3 text-[11px] text-zinc-500 space-y-1">
             {info.ai.enabled ? <p>Model: <span className="text-zinc-300">{info.ai.model}</span> · {info.ai.provider}</p> : <p className="text-amber-300">AI is not set up. An administrator can set it up in <Link href="/settings/ai" className="underline">Settings → AI Analysis</Link>.</p>}
             {info.ai.enabled && (info.ai.external
-              ? <p className="text-amber-300/90 flex gap-1"><AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" /> Case data you select is sent to {info.ai.provider}, a service outside your network.</p>
+              ? <p className="text-amber-300/90 flex gap-1"><AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" /> Case data you select is sent to {info.ai.provider}, a service outside your network.{info.policy.masks.length > 0 && ` Masked first: ${info.policy.masks.join(", ")}.`}</p>
               : <p>Case data stays on your AI server{info.ai.host ? ` (${info.ai.host})` : ""}.</p>)}
           </div>
         )}

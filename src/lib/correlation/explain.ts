@@ -11,7 +11,9 @@
  *     separately and labeled as AI-generated in the UI.
  */
 import { prisma } from "@/lib/db/prisma";
-import { generateAiCompletion, AiProviderError } from "@/lib/ai/provider";
+import { AiProviderError } from "@/lib/ai/provider";
+import { openCaseAi } from "@/lib/ai/case-ai";
+import type { AuthActor } from "@/lib/auth/api-guard";
 import { getAiConfig } from "@/lib/settings/system";
 import type { Prevalence, ExtraSourceRef } from "@/lib/correlation/engine";
 
@@ -183,13 +185,18 @@ export function renderFactsNarrative(f: DeterministicFacts): string {
   return parts.join(" ");
 }
 
-export async function generateAiInterpretation(facts: DeterministicFacts): Promise<{ text: string | null; unavailableReason?: string }> {
+export async function generateAiInterpretation(facts: DeterministicFacts, by: { actor: AuthActor; caseIds: string[]; hosts: string[] }): Promise<{ text: string | null; unavailableReason?: string }> {
   const { enabled, ...aiConfig } = await getAiConfig();
   if (!enabled) return { text: null, unavailableReason: "Forensicator AI is not enabled (Settings > AI)." };
 
   const prompt = buildExplainPrompt(facts);
   try {
-    const raw = await generateAiCompletion(aiConfig, prompt, { timeoutMs: 60_000 });
+    const raw = await (await openCaseAi(aiConfig, {
+      use: "correlation", organizationId: by.actor.organizationIds[0] ?? null, actor: by.actor, caseIds: by.caseIds,
+      // The shared value itself may be a name.
+      hosts: [...by.hosts, ...(/host/i.test(facts.correlationType) ? [facts.value] : [])],
+      users: /user|account/i.test(facts.correlationType) ? [facts.value] : [],
+    })).complete(prompt, { timeoutMs: 60_000 });
     return { text: raw.trim().slice(0, 1500) };
   } catch (err) {
     const message = err instanceof AiProviderError ? err.message : err instanceof Error ? err.message : "Unknown error";

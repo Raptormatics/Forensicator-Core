@@ -7,7 +7,7 @@ import { PROMPT_TEMPLATES } from "@/lib/ai-analyst/templates";
 import { SOURCE_IDS, SOURCE_INFO } from "@/lib/ai-analyst/sources";
 import { PROVIDER_NAME } from "@/lib/ai-analyst/run";
 import { isExternalAi } from "@/lib/ai/provider";
-import { analystPolicy } from "@/lib/ai-analyst/policy";
+import { aiPolicy } from "@/lib/ai/policy";
 
 export const dynamic = "force-dynamic";
 
@@ -16,10 +16,10 @@ export async function GET(req: NextRequest) {
   if (actor instanceof NextResponse) return actor;
   const ai = await getAiConfig();
   const external = isExternalAi(ai);
-  const policy = await analystPolicy(actor, { organizationId: actor.organizationIds[0] ?? null, provider: ai.provider, external });
+  const policy = await aiPolicy({ use: "analyst", organizationId: actor.organizationIds[0] ?? null, external, actor });
   return NextResponse.json({
     ai: { enabled: ai.enabled, provider: PROVIDER_NAME[ai.provider] ?? ai.provider, model: ai.model, external, host: external ? null : ai.host },
-    policy: { allowed: policy.allowed, reason: policy.reason ?? null, sources: policy.sources },
+    policy: { allowed: policy.allowed, reason: policy.reason ?? null, sources: policy.sources, masks: policy.masks },
     sources: SOURCE_IDS.map((id) => ({ id, ...SOURCE_INFO[id] })),
     templates: PROMPT_TEMPLATES,
   });

@@ -5,11 +5,11 @@
  */
 import { prisma } from "@/lib/db/prisma";
 import { getAiConfig } from "@/lib/settings/system";
-import { generateAiCompletion, isExternalAi, AiProviderError } from "@/lib/ai/provider";
+import { AiProviderError } from "@/lib/ai/provider";
 import { CLOSED_STATUS } from "@/lib/cases/case-lock";
 import { CaseContext, RefBook, caseManifest, manifestText, retrieve, SOURCE_IDS, type SourceId } from "./sources";
 import { analystPrompt, checkCitations, completePlan, contextTokensFor, describeFilters, parsePlan, planPrompt, synthesisPrompt, type Plan, type Turn } from "./agents";
-import { prepareEvidence } from "./policy";
+import { openCaseAi, maskedText } from "@/lib/ai/case-ai";
 
 export const PROVIDER_NAME: Record<string, string> = { ollama: "Ollama", openai: "OpenAI", openai_compatible: "an OpenAI-compatible service", azure_openai: "Azure OpenAI", anthropic: "Anthropic" };
 
@@ -57,13 +57,14 @@ export async function runAnswer(answerId: string): Promise<void> {
 
   // What the model was shown, once it has been: logged however the answer ends.
   let shown: Record<string, unknown> | null = null;
+  let masked = (): Record<string, unknown> => ({});
   const audit = async (outcome: "complete" | "failed" | "cancelled", more: Record<string, unknown> = {}) => {
     if (!shown) return;
     await prisma.auditLog.create({
       data: {
         actorId: answer.createdById, actorEmail: conv.createdByEmail, action: "ai_analyst_answer", resourceType: "case", resourceId: conv.caseId,
         organizationId: conv.organizationId,
-        metadata: { conversationId: conv.id, messageId: answerId, outcome, ...shown, ...more, seconds: secs(answer.createdAt.getTime()) } as never,
+        metadata: { conversationId: conv.id, messageId: answerId, outcome, ...shown, ...masked(), ...more, seconds: secs(answer.createdAt.getTime()) } as never,
       },
     }).catch((e) => console.error("[ai-analyst] audit log:", e));
   };
@@ -74,7 +75,13 @@ export async function runAnswer(answerId: string): Promise<void> {
     if (kase.status === CLOSED_STATUS) throw new Error("The case was closed before the question was answered.");
     const { enabled, ...ai } = await getAiConfig();
     if (!enabled) throw new Error("AI is not set up: an administrator can set it up in Settings → AI Analysis.");
-    const prep = await prepareEvidence(conv.organizationId, { external: isExternalAi(ai) });
+    // Checked again here: the policy, or the AI service, may have changed since the question was asked.
+    const caseAi = await openCaseAi(ai, { use: "analyst", organizationId: conv.organizationId, caseIds: [conv.caseId] });
+    if (!caseAi.policy.allowed) throw new Error(caseAi.policy.reason ?? "Your organization's AI policy does not allow this.");
+    masked = () => { const m = caseAi.masked(); return m ? { masked: m } : {}; };
+    const mayRead = (s: string) => !caseAi.policy.sources || (caseAi.policy.sources as string[]).includes(s);
+    const refused = (answer.sources as string[]).filter((s) => !mayRead(s));
+    if (refused.length) throw new Error(`Your organization's AI policy no longer allows sending these sources to the AI service: ${refused.join(", ")}. Ask again without them.`);
 
     // The question is the user message just before this answer; earlier pairs are the history.
     const thread = await prisma.aiMessage.findMany({ where: { conversationId: conv.id, createdAt: { lte: answer.createdAt } }, orderBy: { createdAt: "asc" } });
@@ -84,7 +91,9 @@ export async function runAnswer(answerId: string): Promise<void> {
     const turns: Turn[] = [];
     for (let i = 0; i < qIndex; i++) {
       const next = thread[i + 1];
-      if (thread[i].role === "user" && next?.role === "assistant" && next.status === "complete") turns.push({ question: thread[i].content, answer: next.content });
+      if (thread[i].role === "user" && next?.role === "assistant" && next.status === "complete"
+        // An earlier answer tells what its sources said: those the policy keeps from this service stay out.
+        && (next.sources as string[]).every(mayRead)) turns.push({ question: thread[i].content, answer: next.content });
     }
     const recent = turns.slice(-3);
 
@@ -97,7 +106,7 @@ export async function runAnswer(answerId: string): Promise<void> {
 
     const call = async (prompt: string, opts: { json?: boolean; maxTokens: number; onText?: (text: string) => void }) => {
       if (stop.signal.aborted) throw new Stopped();
-      return generateAiCompletion(ai, prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true, onText: opts.onText, signal: stop.signal })
+      return caseAi.complete(prompt, { timeoutMs: TIMEOUT_MS, think: false, contextTokens: contextTokensFor(prompt, opts.maxTokens), json: opts.json, maxTokens: opts.maxTokens, stream: true, onText: opts.onText, signal: stop.signal })
         .catch((e) => { throw stop.signal.aborted ? new Stopped() : e; });
     };
 
@@ -107,7 +116,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     await save({});
     let plan: Plan;
     try {
-      const reply = await call(prep(planPrompt({ question, manifest: manifestText(manifest, available), selected: available, turns: recent })), { json: true, maxTokens: 800 });
+      const reply = await call(planPrompt({ question, manifest: manifestText(manifest, available), selected: available, turns: recent }), { json: true, maxTokens: 800 });
       plan = completePlan(parsePlan(reply, available), available);
     } catch (e) {
       if (!(e instanceof AiProviderError)) throw e;
@@ -130,7 +139,7 @@ export async function runAnswer(answerId: string): Promise<void> {
         trace[n] = { ...trace[n], label: r.label, status: "done", rows: r.rows, total: r.total, seconds: secs(t0), note: r.note };
         coverage.push(`- ${r.label}, ${describeFilters(step.filters)}: ${rowsRead(r)}${r.note ? ` (${r.note})` : ""}`);
         const fresh = r.lines.filter((l) => { const id = l.slice(0, l.indexOf("]")); if (given.has(id)) return false; given.add(id); return true; });
-        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh].map(prep)), total: r.total, read: rowsRead(r) });
+        if (fresh.length) results.push({ label: r.label, why: step.why, lines: fitting([...(r.overview ?? []), ...fresh]), total: r.total, read: rowsRead(r) });
       } catch (e) {
         trace[n] = { ...trace[n], status: "failed", seconds: secs(t0), note: (e as Error).message.slice(0, 300) };
         coverage.push(`- ${step.source}, ${describeFilters(step.filters)}: the search FAILED, nothing was read`);
@@ -197,7 +206,7 @@ export async function runAnswer(answerId: string): Promise<void> {
     }
     const checked = checkCitations(unfence(reply), known);
     if (!checked.text) throw new Error("The AI service answered with nothing usable. Try again or rephrase the question.");
-    trace[n] = { ...trace[n], status: "done", seconds: secs(t0), detail: `${checked.used.length} records cited${checked.dropped ? `, ${checked.dropped} made-up citations removed` : ""}` };
+    trace[n] = { ...trace[n], status: "done", seconds: secs(t0), detail: `${checked.used.length} records cited${checked.dropped ? `, ${checked.dropped} made-up citations removed` : ""}`, note: maskedText(caseAi.masked()) ?? undefined };
     await save({ status: "complete", content: checked.text, citations: cite(checked.used), completedAt: new Date() });
 
     await audit("complete", { cited: checked.used.length });

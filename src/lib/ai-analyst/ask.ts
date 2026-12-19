@@ -4,17 +4,18 @@ import { prisma } from "@/lib/db/prisma";
 import { readQuestion } from "./access";
 import { SOURCE_IDS } from "./sources";
 import { getAiConfig } from "@/lib/settings/system";
-import { analystPolicy } from "./policy";
+import { aiPolicy } from "@/lib/ai/policy";
+import type { AuthActor } from "@/lib/auth/api-guard";
 import { isExternalAi } from "@/lib/ai/provider";
 import { enqueueAnswer } from "@/lib/jobs/ai-analyst-worker";
 
 /** The question, checked against the AI settings and (Enterprise) the organization's AI policy. */
-export async function checkAsk(actor: Parameters<typeof analystPolicy>[0], organizationId: string | null, body: unknown) {
+export async function checkAsk(actor: AuthActor, organizationId: string | null, body: unknown) {
   const ai = await getAiConfig();
   if (!ai.enabled) return NextResponse.json({ error: "AI is not set up: an administrator can set it up in Settings → AI Analysis." }, { status: 409 });
   const q = readQuestion(body, SOURCE_IDS);
   if (q instanceof NextResponse) return q;
-  const policy = await analystPolicy(actor, { organizationId, provider: ai.provider, external: isExternalAi(ai) });
+  const policy = await aiPolicy({ use: "analyst", organizationId, external: isExternalAi(ai), actor });
   if (!policy.allowed) return NextResponse.json({ error: policy.reason ?? "Your organization's AI policy does not allow you to ask questions." }, { status: 403 });
   if (policy.sources) {
     const refused = q.sources.filter((s) => !policy.sources!.includes(s as never));

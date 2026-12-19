@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
 
   const facts = await buildDeterministicFacts(groupInput);
   const narrative = renderFactsNarrative(facts);
-  const { text, unavailableReason } = await generateAiInterpretation(facts);
+  const { text, unavailableReason } = await generateAiInterpretation(facts, { actor, caseIds: Array.from(g.cases.keys()), hosts: groupInput.hosts });
 
   return NextResponse.json({ facts, deterministicNarrative: narrative, aiInterpretation: text, aiUnavailableReason: unavailableReason ?? null });
 }

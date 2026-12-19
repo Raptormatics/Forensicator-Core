@@ -65,18 +65,32 @@ gets a sweep of them all, and a single RAM or PCAP step reads both its halves.
 
 ## Core and Enterprise
 
-Core has the whole feature. `src/lib/ai-analyst/policy.ts` is the overlay's slot for governance:
-who may ask, which sources may go to which provider, and masking before data reaches a cloud model.
-None of that is built yet (read-only roles are enforced by the overlay's `requireAuth`). Other Enterprise candidates: shared prompt library, questions across
-cases, scheduled questions.
+Core has the whole feature. Every feature that sends case data to the AI service goes through
+`openCaseAi` (`src/lib/ai/case-ai.ts`): the analyst, Analyze with AI, correlation explanations and
+report drafts. It asks `src/lib/ai/policy.ts` what is allowed, masks the prompt and restores the
+reply. Core's policy file allows everything and masks nothing; the overlay replaces it.
+
+**AI policy (Enterprise, built 2026-12-18).** Per organization, Settings → AI Policy: who may use AI,
+which data may go to a service on the network and to one outside it, what is masked. Defaults: all
+allowed, everything masked for a cloud service. Checked when asking and again when the answer is
+worked out, as either the policy or the service may have changed; earlier answers that used data the
+service may not get are left out of the history. Records with no organization get the strictest of
+all policies. A lapsed license stops editing, not enforcement.
+
+**Masking (Enterprise, `src/lib/ai/masking.ts`).** The whole prompt is masked, not only the evidence:
+questions, summaries and history name things too. One code per value for the whole answer, so the
+planner can filter by a code and the search runs on the real value. Names come from the case's
+records (hosts, accounts, owners of profile folders) and from the form of the text. Not recognised:
+names only in free text (organizations list their own words), encoded data.
+
+Other Enterprise candidates: shared prompt library, questions across cases, scheduled questions.
 
 The worker starts on first use because the overlay replaces `instrumentation.ts`. The overlay also
 replaces the sidebar, the case page and the case DELETE route: changes there are made in both.
 
 ## Not built
 
-Enterprise: masking before data reaches a cloud provider, AI policy, shared prompts, questions across
-cases, scheduled questions. Core: bookmarking cited records.
+Enterprise: shared prompts, questions across cases, scheduled questions. Core: bookmarking cited records.
 
 ## Signing in with a ChatGPT or Gemini account
 
